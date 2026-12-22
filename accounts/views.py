@@ -58,6 +58,7 @@ def patient_login_view(request):
         request.session["otp_consent"] = True
         if settings.SHOW_TEST_OTP:
             request.session["dev_test_otp"] = code
+            messages.info(request, f"TEST MODE — OTP: {code}")
         else:
             request.session.pop("dev_test_otp", None)
 
