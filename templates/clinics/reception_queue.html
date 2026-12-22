@@ -109,7 +109,7 @@
   <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
     <div>
       <h2 style="margin:0;">Reception Queue</h2>
-      <small style="color:var(--text-muted);">{{ today }} • Auto-refreshes every 8s <span id="refreshState">(Live)</span></small>
+      <small style="color:var(--text-muted);">{{ today }} • Auto-refreshes every 15s <span id="refreshState">(Live)</span></small>
     </div>
     <a class="btn btn-sm" href="{% url 'clinics:walkin_book' %}">+ Add Walk-In</a>
   </div>
@@ -461,7 +461,7 @@
         } else {
           updateRefreshLabel();
         }
-      }, 8000);
+      }, 15000);
       updateRefreshLabel();
     }
 
@@ -470,6 +470,13 @@
       timer = null;
       updateRefreshLabel();
     }
+
+    // Cancel pending auto-refresh as soon as user clicks any link or button
+    document.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("a, button")) {
+        stopRefresh();
+      }
+    });
 
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) stopRefresh();
