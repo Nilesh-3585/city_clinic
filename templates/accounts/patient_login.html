@@ -3,15 +3,38 @@
 {% block content %}
   <div class="card">
     <h2 style="margin-top:0;">Patient Login (OTP)</h2>
-    <p style="color:var(--text-muted); margin-top:4px;">Enter your 10-digit mobile number to receive a verification code.</p>
+    <p style="color:var(--text-muted);">Enter your details to receive a verification code. Fields marked with <span style="color:#ef4444; font-weight:700;">*</span> are mandatory.</p>
     <form method="post">
       {% csrf_token %}
-      <label for="phone">Mobile Number (10 digits)</label>
-      <input id="phone" name="phone" type="tel" placeholder="9876543210" required />
 
-      <label style="display:flex; gap:10px; align-items:flex-start; font-weight:500; color:var(--text); margin-top:16px;">
-        <input type="checkbox" name="consent" style="width:auto; margin-top:4px;" required />
-        <span>{{ clinic.consent_text|default:"I agree to let the clinic store my basic health and booking details to manage my appointment." }}</span>
+      <label for="full_name">Full Name <span style="color:#ef4444;">*</span></label>
+      <input
+        id="full_name"
+        name="full_name"
+        type="text"
+        value="{{ full_name|default:'' }}"
+        placeholder="Enter your full name"
+        required
+      />
+
+      <label for="phone" style="margin-top:14px; display:block;">Mobile Number (10 digits) <span style="color:#ef4444;">*</span></label>
+      <input
+        id="phone"
+        name="phone"
+        type="tel"
+        value="{{ phone|default:'' }}"
+        maxlength="10"
+        pattern="[0-9]{10}"
+        placeholder="9876543210"
+        required
+      />
+
+      <label style="display:flex; align-items:flex-start; gap:8px; margin-top:16px; cursor:pointer; font-weight:400;">
+        <input type="checkbox" name="consent" required style="width:auto; margin-top:3px;" />
+        <span>
+          I agree to let the clinic store my basic health and booking details to manage my appointment.
+          <span style="color:#ef4444;">*</span>
+        </span>
       </label>
 
       <div style="margin-top:18px;">
