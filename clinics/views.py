@@ -320,7 +320,24 @@ def reception_queue_view(request):
     )
 
     queue_items = []
+    active_items = []
+    done_items = []
     current_called = None
+    next_waiting = None
+    collected_total = 0
+
+    STATUS_ORDER = {
+        Appointment.STATUS_CALLED: 0,
+        Appointment.STATUS_CHECKED_IN: 1,
+        Appointment.STATUS_BOOKED: 1,
+        Appointment.STATUS_SKIPPED: 2,
+    }
+    PRIORITY_ORDER = {
+        Appointment.PRIORITY_EMERGENCY: 0,
+        Appointment.PRIORITY_SENIOR: 1,
+        Appointment.PRIORITY_NORMAL: 2,
+    }
+
     login_url = request.build_absolute_uri(reverse("accounts:patient_login"))
     if doctor:
         all_today = (
@@ -359,16 +376,56 @@ def reception_queue_view(request):
                 )
                 followup_wa = _whatsapp_url(phone, fu_msg)
 
-            queue_items.append(
-                {
-                    "appt": appt,
-                    "payment": getattr(appt, "payment", None),
-                    "wa_link": wa_link,
-                    "report_wa": report_wa,
-                    "followup_wa": followup_wa,
-                    "report_links": report_links,
-                }
+            payment = getattr(appt, "payment", None)
+            if payment:
+                collected_total += payment.amount
+
+            item = {
+                "appt": appt,
+                "payment": payment,
+                "wa_link": wa_link,
+                "report_wa": report_wa,
+                "followup_wa": followup_wa,
+                "report_links": report_links,
+            }
+            queue_items.append(item)
+
+            if appt.status in (
+                Appointment.STATUS_COMPLETED,
+                Appointment.STATUS_CANCELLED,
+                Appointment.STATUS_NO_SHOW,
+            ):
+                done_items.append(item)
+            else:
+                active_items.append(item)
+
+        active_items.sort(
+            key=lambda x: (
+                STATUS_ORDER.get(x["appt"].status, 9),
+                PRIORITY_ORDER.get(x["appt"].priority, 9),
+                x["appt"].token_number,
             )
+        )
+        done_items.sort(key=lambda x: x["appt"].token_number)
+
+        next_waiting = next(
+            (
+                x["appt"]
+                for x in active_items
+                if x["appt"].status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN)
+            ),
+            None,
+        )
+
+    waiting_count = sum(
+        1 for x in active_items if x["appt"].status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN)
+    )
+    completed_count = sum(
+        1 for x in done_items if x["appt"].status == Appointment.STATUS_COMPLETED
+    )
+    cancelled_count = sum(
+        1 for x in done_items if x["appt"].status in (Appointment.STATUS_CANCELLED, Appointment.STATUS_NO_SHOW)
+    )
 
     return render(
         request,
@@ -379,7 +436,16 @@ def reception_queue_view(request):
             "doctor": doctor,
             "today": today,
             "current_called": current_called,
+            "next_waiting": next_waiting,
             "queue_items": queue_items,
+            "active_items": active_items,
+            "done_items": done_items,
+            "summary": {
+                "waiting": waiting_count,
+                "completed": completed_count,
+                "cancelled": cancelled_count,
+                "collected": collected_total,
+            },
         },
     )
 
