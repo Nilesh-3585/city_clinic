@@ -161,6 +161,7 @@ def book_token_view(request):
 @login_required
 def my_tokens_view(request):
     clinic = Clinic.objects.filter(is_active=True).first()
+    today = timezone.localdate()
     appointments = (
         Appointment.objects.filter(patient_account=request.user)
         .select_related("doctor", "family_member")
@@ -168,47 +169,76 @@ def my_tokens_view(request):
         .order_by("-date", "-token_number")
     )
 
+    PRIORITY_ORDER = {
+        Appointment.PRIORITY_EMERGENCY: 0,
+        Appointment.PRIORITY_SENIOR: 1,
+        Appointment.PRIORITY_NORMAL: 2,
+    }
+
+    has_active_today = False
     enriched = []
     for appt in appointments:
-        current = (
-            Appointment.objects.filter(
-                clinic=appt.clinic,
-                doctor=appt.doctor,
-                date=appt.date,
-                status=Appointment.STATUS_CALLED,
-            )
-            .order_by("token_number")
-            .first()
-        )
-        if not current:
-            current = (
+        is_today = appt.date == today
+        is_future = appt.date > today
+        current_token = None
+        people_ahead = None
+        est_wait = None
+        in_cabin_ahead = False
+
+        if is_today and appt.status in (
+            Appointment.STATUS_BOOKED,
+            Appointment.STATUS_CHECKED_IN,
+            Appointment.STATUS_CALLED,
+            Appointment.STATUS_SKIPPED,
+        ):
+            has_active_today = True
+
+            current_called = (
                 Appointment.objects.filter(
                     clinic=appt.clinic,
                     doctor=appt.doctor,
-                    date=appt.date,
-                    status__in=[Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN],
+                    date=today,
+                    status=Appointment.STATUS_CALLED,
                 )
                 .order_by("token_number")
                 .first()
             )
-        current_token = current.token_number if current else 0
+            current_token = current_called.token_number if current_called else None
 
-        people_ahead = 0
-        if appt.status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN):
-            people_ahead = Appointment.objects.filter(
-                clinic=appt.clinic,
-                doctor=appt.doctor,
-                date=appt.date,
-                status__in=[Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN],
-                token_number__lt=appt.token_number,
-            ).count()
-        est_wait = people_ahead * appt.doctor.avg_minutes_per_patient
+            if appt.status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN):
+                waiting_qs = list(
+                    Appointment.objects.filter(
+                        clinic=appt.clinic,
+                        doctor=appt.doctor,
+                        date=today,
+                        status__in=[Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN],
+                    ).only("pk", "priority", "token_number")
+                )
+                waiting_qs.sort(
+                    key=lambda a: (
+                        PRIORITY_ORDER.get(a.priority, 9),
+                        a.token_number,
+                    )
+                )
+                waiting_ahead = 0
+                for a in waiting_qs:
+                    if a.pk == appt.pk:
+                        break
+                    waiting_ahead += 1
+
+                people_ahead = waiting_ahead
+                in_cabin_ahead = current_called is not None
+                wait_count = waiting_ahead + (1 if in_cabin_ahead else 0)
+                est_wait = wait_count * appt.doctor.avg_minutes_per_patient
 
         enriched.append(
             {
                 "appt": appt,
+                "is_today": is_today,
+                "is_future": is_future,
                 "current_token": current_token,
                 "people_ahead": people_ahead,
+                "in_cabin_ahead": in_cabin_ahead,
                 "est_wait": est_wait,
                 "report_links": _build_report_links(appt, request.user.pk),
                 "has_feedback": hasattr(appt, "feedback"),
@@ -216,7 +246,17 @@ def my_tokens_view(request):
             }
         )
 
-    return render(request, "clinics/my_tokens.html", {"clinic": clinic, "items": enriched})
+    return render(
+        request,
+        "clinics/my_tokens.html",
+        {
+            "clinic": clinic,
+            "items": enriched,
+            "today": today,
+            "has_active_today": has_active_today,
+            "last_updated": timezone.localtime(),
+        },
+    )
 
 
 @login_required
@@ -423,9 +463,6 @@ def reception_queue_view(request):
             None,
         )
 
-    # Later-day refund aware totals:
-    # Gross collected = payments recorded for today's appointments
-    # Refunded today  = any payment refunded today (even if originally paid on an earlier day)
     today_start = timezone.make_aware(datetime.combine(today, datetime.min.time()))
     today_end = today_start + timedelta(days=1)
 
@@ -971,7 +1008,6 @@ def admin_dashboard_view(request):
 
     avg_rating = Feedback.objects.filter(appointment__clinic=clinic).aggregate(avg=Avg("rating"))["avg"]
 
-    # Last 7 days trend
     seven_days = []
     for i in range(6, -1, -1):
         d = today - timedelta(days=i)

@@ -1,25 +1,127 @@
 {% extends "base.html" %}
 {% block title %}My Tokens{% endblock %}
 {% block content %}
+  <style>
+    .live-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 8px;
+      margin: 10px 0 6px;
+    }
+    .live-box {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      text-align: center;
+    }
+    .live-box small {
+      display: block;
+      color: var(--text-muted);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .live-box strong {
+      font-size: 1.05rem;
+      color: var(--text);
+    }
+    .turn-banner {
+      margin: 10px 0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-weight: 700;
+      text-align: center;
+    }
+    .turn-banner.called {
+      background: rgba(37, 99, 235, 0.2);
+      border: 1px solid var(--primary);
+      color: #60a5fa;
+    }
+    [data-theme="light"] .turn-banner.called {
+      background: #dbeafe;
+      color: #1e40af;
+    }
+    .turn-banner.skipped {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+    }
+    .wait-note {
+      display: block;
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      margin-top: 4px;
+    }
+  </style>
+
   <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
-    <h2 style="margin:0;">My Tokens</h2>
+    <div>
+      <h2 style="margin:0;">My Tokens</h2>
+      {% if has_active_today %}
+        <small style="color:var(--text-muted);">
+          Last updated: {{ last_updated|date:"h:i:s A" }} • Auto-refreshes every 15s <span id="refreshState">(Live)</span>
+        </small>
+      {% else %}
+        <small style="color:var(--text-muted);">
+          Last updated: {{ last_updated|date:"h:i:s A" }}
+        </small>
+      {% endif %}
+    </div>
     <a class="btn btn-sm" href="{% url 'clinics:book_token' %}">+ Book New</a>
   </div>
+
   {% for item in items %}
+    {% with appt=item.appt %}
     <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center;">
-        <span class="token-num">#{{ item.appt.token_number }}</span>
-        <span class="badge badge-{{ item.appt.status }}">{{ item.appt.get_status_display }}</span>
+        <span class="token-num">#{{ appt.token_number }}</span>
+        <span class="badge badge-{{ appt.status }}">{{ appt.get_status_display }}</span>
       </div>
       <p style="margin:6px 0;">
-        <strong>{{ item.appt.family_member.name }}</strong> with <strong>{{ item.appt.doctor.name }}</strong><br>
-        Date: {{ item.appt.date }}<br>
-        {% if item.appt.status == "booked" or item.appt.status == "checked_in" %}
-          Current Token: <strong>#{{ item.current_token }}</strong> |
-          Ahead: <strong>{{ item.people_ahead }}</strong> |
-          Est. Wait: <strong>{{ item.est_wait }} min</strong>
-        {% endif %}
+        <strong>{{ appt.family_member.name }}</strong> with <strong>{{ appt.doctor.name }}</strong><br>
+        Date: {{ appt.date }}
       </p>
+
+      {% if item.is_today %}
+        {% if appt.status == "called" %}
+          <div class="turn-banner called">It's your turn — please proceed to the doctor's cabin</div>
+        {% elif appt.status == "skipped" %}
+          <div class="turn-banner skipped">Please see reception to be recalled</div>
+        {% elif appt.status == "booked" or appt.status == "checked_in" %}
+          <div class="live-strip">
+            <div class="live-box">
+              <small>Now Seeing</small>
+              <strong>{% if item.current_token %}#{{ item.current_token }}{% else %}Not started{% endif %}</strong>
+            </div>
+            <div class="live-box">
+              <small>People Ahead</small>
+              <strong>
+                {% if item.people_ahead == 0 and not item.in_cabin_ahead %}
+                  0
+                {% else %}
+                  {{ item.people_ahead }}
+                {% endif %}
+              </strong>
+            </div>
+            <div class="live-box">
+              <small>Approx. Wait</small>
+              <strong>
+                {% if item.people_ahead == 0 and not item.in_cabin_ahead %}
+                  You're next
+                {% elif item.est_wait == 0 %}
+                  You're next
+                {% else %}
+                  ~{{ item.est_wait }} min
+                {% endif %}
+              </strong>
+            </div>
+          </div>
+          <small class="wait-note">
+            Wait time is approximate; priority or emergency patients may change the queue order.
+          </small>
+        {% endif %}
+      {% endif %}
 
       {% if item.report_links %}
         <div class="row">
@@ -30,9 +132,9 @@
       {% endif %}
 
       <div class="row">
-        {% if item.appt.status == "booked" or item.appt.status == "checked_in" %}
-          <a class="btn btn-sm btn-dark" href="{% url 'clinics:reschedule' item.appt.pk %}">Reschedule</a>
-          <form method="post" action="{% url 'clinics:cancel_token' item.appt.pk %}">
+        {% if appt.status == "booked" or appt.status == "checked_in" %}
+          <a class="btn btn-sm btn-dark" href="{% url 'clinics:reschedule' appt.pk %}">Reschedule</a>
+          <form method="post" action="{% url 'clinics:cancel_token' appt.pk %}">
             {% csrf_token %}
             <button class="btn btn-sm btn-danger" type="submit">Cancel</button>
           </form>
@@ -40,15 +142,44 @@
         {% if item.payment %}
           <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt</a>
         {% endif %}
-        {% if item.appt.status == "completed" and not item.has_feedback %}
-          <a class="btn btn-sm" href="{% url 'clinics:feedback' item.appt.pk %}">Rate Visit</a>
+        {% if appt.status == "completed" and not item.has_feedback %}
+          <a class="btn btn-sm" href="{% url 'clinics:feedback' appt.pk %}">Rate Visit</a>
         {% endif %}
       </div>
     </div>
+    {% endwith %}
   {% empty %}
     <div class="card">
       <p>No tokens booked yet.</p>
       <a class="btn" href="{% url 'clinics:book_token' %}">Book Your First Token</a>
     </div>
   {% endfor %}
+
+  {% if has_active_today %}
+    <script>
+      const stateEl = document.getElementById("refreshState");
+      let timer = null;
+
+      function startRefresh() {
+        if (timer) return;
+        timer = setInterval(() => {
+          if (!document.hidden) location.reload();
+        }, 15000);
+        if (stateEl) stateEl.textContent = "(Live)";
+      }
+
+      function stopRefresh() {
+        clearInterval(timer);
+        timer = null;
+        if (stateEl) stateEl.textContent = "(Paused)";
+      }
+
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) stopRefresh();
+        else startRefresh();
+      });
+
+      startRefresh();
+    </script>
+  {% endif %}
 {% endblock %}
