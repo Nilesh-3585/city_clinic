@@ -290,9 +290,9 @@
     <div class="card"><p style="margin:0; color:var(--text-muted);">No active patients waiting right now.</p></div>
   {% endif %}
 
-  <!-- Collapsible Done Today Section -->
+  <!-- Collapsible Done Today Section (persists open/closed across auto-refresh) -->
   {% if done_items %}
-    <details class="card" style="margin-top:16px;">
+    <details id="doneTodayDetails" class="card" style="margin-top:16px;">
       <summary>Done today ({{ done_items|length }})</summary>
       <div class="queue-grid" style="margin-top:12px;">
         {% for item in done_items %}
@@ -396,8 +396,19 @@
     const stateEl = document.getElementById("refreshState");
     const searchBox = document.getElementById("queueSearch");
     const clearBtn = document.getElementById("searchClearBtn");
+    const doneDetails = document.getElementById("doneTodayDetails");
     let idleTimer = null;
     let timer = null;
+
+    if (doneDetails) {
+      const savedOpen = sessionStorage.getItem("done_today_open");
+      if (savedOpen === "true") {
+        doneDetails.setAttribute("open", "open");
+      }
+      doneDetails.addEventListener("toggle", () => {
+        sessionStorage.setItem("done_today_open", doneDetails.open ? "true" : "false");
+      });
+    }
 
     function updateRefreshLabel() {
       if (!stateEl) return;
@@ -453,15 +464,18 @@
       }, 8000);
       updateRefreshLabel();
     }
+
     function stopRefresh() {
       clearInterval(timer);
       timer = null;
       updateRefreshLabel();
     }
+
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) stopRefresh();
       else startRefresh();
     });
+
     startRefresh();
   </script>
 {% endblock %}
