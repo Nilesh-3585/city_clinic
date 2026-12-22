@@ -7,9 +7,9 @@
     <form method="post">
       {% csrf_token %}
       <label for="username">Username</label>
-      <input id="username" name="username" type="text" required />
+      <input id="username" name="username" type="text" value="{{ username|default:'' }}" required {% if not username %}autofocus{% endif %} />
       <label for="password">Password</label>
-      <input id="password" name="password" type="password" required />
+      <input id="password" name="password" type="password" required {% if username %}autofocus{% endif %} />
       <div style="margin-top:16px;">
         <button class="btn btn-dark" type="submit">Log In</button>
       </div>

@@ -133,6 +133,8 @@ def verify_otp_view(request):
 
 def staff_login_view(request):
     clinic = Clinic.objects.filter(is_active=True).first()
+    raw_username = ""
+
     if request.method == "POST":
         raw_username = request.POST.get("username", "").strip()
         password = request.POST.get("password", "")
@@ -159,7 +161,11 @@ def staff_login_view(request):
 
         messages.error(request, "Invalid staff username or password.")
 
-    return render(request, "accounts/staff_login.html", {"clinic": clinic})
+    return render(
+        request,
+        "accounts/staff_login.html",
+        {"clinic": clinic, "username": raw_username},
+    )
 
 
 @login_required
