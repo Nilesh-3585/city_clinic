@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Record Payment - Token #{{ appt.token_number }}{% endblock %}
+{% block content %}
+  <div class="card">
+    <h2 style="margin-top:0;">Record Payment</h2>
+    <p style="color:var(--text-muted);">
+      Token #{{ appt.token_number }} — <strong style="color:var(--text);">{{ appt.family_member.name }}</strong><br>
+      Doctor: {{ appt.doctor.name }}
+    </p>
+    <form method="post">
+      {% csrf_token %}
+      <label for="amount">Amount (₹)</label>
+      <input id="amount" name="amount" type="number" step="0.01" min="1" value="{{ appt.doctor.consultation_fee }}" required />
+
+      <label for="mode">Payment Mode</label>
+      <select id="mode" name="mode" required>
+        <option value="cash">Cash</option>
+        <option value="upi">UPI</option>
+      </select>
+
+      <div class="row" style="margin-top:16px;">
+        <button class="btn" type="submit">Save & View Receipt</button>
+        <a class="btn btn-dark" href="{% url 'clinics:reception_queue' %}">Back to Queue</a>
+      </div>
+    </form>
+  </div>
+{% endblock %}

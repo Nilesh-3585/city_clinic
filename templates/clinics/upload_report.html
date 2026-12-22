@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Upload Report - Token #{{ appt.token_number }}{% endblock %}
+{% block content %}
+  {% if report_links %}
+    <div class="card">
+      <h3 style="margin-top:0;">Already Uploaded ({{ report_links|length }})</h3>
+      <div class="row">
+        {% for rep in report_links %}
+          <a class="btn btn-sm btn-dark" href="{{ rep.url }}">{{ rep.title }}</a>
+        {% endfor %}
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="card">
+    <h2 style="margin-top:0;">Upload Report</h2>
+    <p style="color:var(--text-muted);">Token #{{ appt.token_number }} — <strong style="color:var(--text);">{{ appt.family_member.name }}</strong></p>
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      <label for="title">Report Title</label>
+      <input id="title" name="title" type="text" value="{{ title_value|default:'' }}" placeholder="e.g. Blood Test (CBC)" required />
+
+      <label for="file">Select File (PDF, JPG, PNG — max 5 MB)</label>
+      <input id="file" name="file" type="file" accept=".pdf,.jpg,.jpeg,.png" required />
+
+      <div class="row" style="margin-top:16px;">
+        <button class="btn" type="submit">Upload Report</button>
+        <a class="btn btn-dark" href="{% url 'clinics:reception_queue' %}">Back to Queue</a>
+      </div>
+    </form>
+  </div>
+{% endblock %}

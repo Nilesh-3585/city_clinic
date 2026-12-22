@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Add Family Member{% endblock %}
+{% block content %}
+  <div class="card">
+    <h2 style="margin-top:0;">Add Family Member</h2>
+    <form method="post">
+      {% csrf_token %}
+      <label for="name">Full Name</label>
+      <input id="name" name="name" type="text" required />
+      <label for="age">Age</label>
+      <input id="age" name="age" type="number" min="0" max="120" required />
+      <label for="gender">Gender</label>
+      <select id="gender" name="gender">
+        <option value="M">Male</option>
+        <option value="F">Female</option>
+        <option value="O">Other</option>
+      </select>
+      <label for="relation">Relation</label>
+      <input id="relation" name="relation" type="text" value="Family" />
+      <div style="margin-top:16px;">
+        <button class="btn" type="submit">Save Member</button>
+      </div>
+    </form>
+  </div>
+{% endblock %}

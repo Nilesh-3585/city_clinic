@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}{{ clinic.name|default:"City Clinic" }}{% endblock %}</title>
+  <script>
+    (function () {
+      const saved = localStorage.getItem("clinic_theme") || "dark";
+      document.documentElement.setAttribute("data-theme", saved);
+    })();
+  </script>
+  <style>
+    :root, [data-theme="dark"] {
+      --bg: #0b1120;
+      --surface: #131c2e;
+      --surface-elevated: #1a253b;
+      --border: #26354d;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-text: #ffffff;
+      --chip-bg: #1e293b;
+      --chip-border: #334155;
+      --success-bg: rgba(22, 163, 74, 0.18);
+      --success-text: #4ade80;
+      --success-border: #16a34a;
+      --danger-bg: rgba(220, 38, 38, 0.18);
+      --danger-text: #f87171;
+      --danger-border: #dc2626;
+      --warn-bg: rgba(245, 158, 11, 0.18);
+      --warn-text: #fbbf24;
+      --warn-border: #f59e0b;
+      --shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    }
+
+    [data-theme="light"] {
+      --bg: #f4f6fb;
+      --surface: #ffffff;
+      --surface-elevated: #f8fafc;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --primary-text: #ffffff;
+      --chip-bg: #e2e8f0;
+      --chip-border: #cbd5e1;
+      --success-bg: #dcfce7;
+      --success-text: #166534;
+      --success-border: #86efac;
+      --danger-bg: #fee2e2;
+      --danger-text: #991b1b;
+      --danger-border: #fca5a5;
+      --warn-bg: #fef3c7;
+      --warn-text: #92400e;
+      --warn-border: #fcd34d;
+      --shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .brand {
+      color: var(--text);
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 1.1rem;
+      letter-spacing: -0.01em;
+    }
+    nav {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    nav a {
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      text-decoration: none;
+      font-weight: 600;
+      padding: 4px 8px;
+      border-radius: 6px;
+    }
+    nav a:hover {
+      color: var(--text);
+      background: var(--surface-elevated);
+    }
+    .user-chip {
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--chip-bg);
+      color: var(--text);
+      border: 1px solid var(--chip-border);
+    }
+    .theme-toggle, .lang-select {
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface-elevated);
+      color: var(--text);
+      border: 1px solid var(--border);
+      cursor: pointer;
+    }
+    .lang-select { width: auto; }
+
+    .container { max-width: 780px; margin: 0 auto; padding: 18px 16px; }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+    }
+
+    .btn {
+      display: inline-block;
+      width: 100%;
+      text-align: center;
+      padding: 12px 18px;
+      font-size: 1rem;
+      font-weight: 700;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: var(--primary);
+      color: var(--primary-text) !important;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .btn:hover { background: var(--primary-hover); }
+    .btn-dark {
+      background: var(--surface-elevated);
+      color: var(--text) !important;
+      border: 1px solid var(--border);
+    }
+    .btn-dark:hover { border-color: var(--primary); }
+    .btn-sm { width: auto; padding: 8px 14px; font-size: 0.88rem; }
+    .btn-danger {
+      background: var(--danger-bg);
+      color: var(--danger-text) !important;
+      border: 1px solid var(--danger-border);
+    }
+
+    label {
+      display: block;
+      font-weight: 600;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      margin-top: 12px;
+      margin-bottom: 4px;
+    }
+    input, select, textarea {
+      width: 100%;
+      padding: 11px 12px;
+      font-size: 0.98rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text);
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: var(--primary);
+    }
+
+    .msg {
+      padding: 12px 14px;
+      border-radius: 8px;
+      margin-bottom: 14px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      border: 1px solid var(--border);
+    }
+    .msg.error { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
+    .msg.success { background: var(--success-bg); color: var(--success-text); border-color: var(--success-border); }
+    .msg.info { background: var(--warn-bg); color: var(--warn-text); border-color: var(--warn-border); }
+
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 6px;
+      background: var(--chip-bg);
+      color: var(--text);
+      font-weight: 700;
+      font-size: 0.78rem;
+      border: 1px solid var(--chip-border);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .badge-booked, .badge-checked_in {
+      background: var(--warn-bg);
+      color: var(--warn-text) !important;
+      border-color: var(--warn-border);
+    }
+    .badge-cancelled, .badge-no_show {
+      background: var(--danger-bg);
+      color: var(--danger-text) !important;
+      border-color: var(--danger-border);
+    }
+    .badge-completed {
+      background: var(--success-bg);
+      color: var(--success-text) !important;
+      border-color: var(--success-border);
+    }
+    .badge-called {
+      background: rgba(37, 99, 235, 0.22);
+      color: #60a5fa !important;
+      border-color: var(--primary);
+    }
+    [data-theme="light"] .badge-called {
+      background: #dbeafe;
+      color: #1e40af !important;
+      border-color: #93c5fd;
+    }
+    .badge-skipped {
+      background: var(--chip-bg);
+      color: var(--text-muted) !important;
+      border-color: var(--chip-border);
+    }
+
+    .token-num { font-size: 2rem; font-weight: 900; color: var(--text); }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+    a { color: var(--primary); }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="{% url 'home' %}">{{ clinic.name|default:"City Clinic" }}</a>
+    <nav>
+      {% if user.is_authenticated %}
+        <span class="user-chip">
+          {% if user.role == "patient" and user.phone %}{{ user.phone }}{% else %}{{ user.username }}{% endif %}
+        </span>
+        <a href="{% url 'clinics:book_token' %}" data-i18n="book">Book</a>
+        <a href="{% url 'clinics:my_tokens' %}" data-i18n="my_tokens">My Tokens</a>
+        {% if user.is_superuser or user.role == "admin" %}
+          <a href="{% url 'clinics:admin_dashboard' %}" data-i18n="admin">Admin</a>
+        {% endif %}
+        <a href="{% url 'accounts:logout' %}" data-i18n="logout">Logout</a>
+      {% else %}
+        <a href="{% url 'accounts:patient_login' %}" data-i18n="patient_login">Patient Login</a>
+        <a href="{% url 'accounts:staff_login' %}" data-i18n="staff">Staff</a>
+      {% endif %}
+      <select id="langSelect" class="lang-select" onchange="setLanguage(this.value)">
+        <option value="en">EN</option>
+        <option value="hi">HI</option>
+        <option value="gu">GU</option>
+      </select>
+      <button type="button" id="themeToggle" class="theme-toggle" onclick="toggleTheme()">☀️ Light</button>
+    </nav>
+  </header>
+  <main class="container">
+    {% for message in messages %}
+      <div class="msg {{ message.tags }}">{{ message }}</div>
+    {% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <script>
+    const I18N = {
+      en: { book: "Book", my_tokens: "My Tokens", admin: "Admin", logout: "Logout", patient_login: "Patient Login", staff: "Staff" },
+      hi: { book: "बुक करें", my_tokens: "मेरे टोकन", admin: "एडमिन", logout: "लॉगआउट", patient_login: "रोगी लॉगिन", staff: "स्टाफ" },
+      gu: { book: "બુક કરો", my_tokens: "મારા ટોકન", admin: "એડમિન", logout: "લોગઆઉટ", patient_login: "દર્દી લોગિન", staff: "સ્ટાફ" }
+    };
+    function setLanguage(lang) {
+      localStorage.setItem("clinic_lang", lang);
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        const key = el.getAttribute("data-i18n");
+        if (I18N[lang] && I18N[lang][key]) el.textContent = I18N[lang][key];
+      });
+    }
+    function updateToggleLabel(theme) {
+      const btn = document.getElementById("themeToggle");
+      if (btn) btn.textContent = theme === "dark" ? "☀️ Light" : "🌙 Dark";
+    }
+    function toggleTheme() {
+      const current = document.documentElement.getAttribute("data-theme") || "dark";
+      const next = current === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      localStorage.setItem("clinic_theme", next);
+      updateToggleLabel(next);
+    }
+    updateToggleLabel(document.documentElement.getAttribute("data-theme") || "dark");
+    const savedLang = localStorage.getItem("clinic_lang") || "en";
+    document.getElementById("langSelect").value = savedLang;
+    setLanguage(savedLang);
+  </script>
+</body>
+</html>

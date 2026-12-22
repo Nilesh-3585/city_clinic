@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Add Walk-In Patient{% endblock %}
+{% block content %}
+  <div class="card">
+    <h2 style="margin-top:0;">Add Walk-In Patient</h2>
+    <form method="post" autocomplete="off">
+      {% csrf_token %}
+      <label for="doctor_id">Doctor</label>
+      <select id="doctor_id" name="doctor_id" required>
+        {% for doc in doctors %}
+          <option value="{{ doc.pk }}">{{ doc.name }} (₹{{ doc.consultation_fee }})</option>
+        {% endfor %}
+      </select>
+
+      <label for="name">Patient Name</label>
+      <input id="name" name="name" type="text" required />
+
+      <label for="age">Age</label>
+      <input id="age" name="age" type="number" min="0" max="120" required />
+
+      <label for="gender">Gender</label>
+      <select id="gender" name="gender">
+        <option value="M">Male</option>
+        <option value="F">Female</option>
+        <option value="O">Other</option>
+      </select>
+
+      <label for="phone">Phone (optional if no smartphone)</label>
+      <input id="phone" name="phone" type="tel" placeholder="9876543210" />
+
+      <label for="priority">Priority</label>
+      <select id="priority" name="priority" onchange="toggleReason(this.value)">
+        <option value="normal">Normal</option>
+        <option value="senior">Senior Citizen</option>
+        <option value="emergency">Emergency</option>
+      </select>
+
+      <div id="priorityReasonWrap" style="display:none;">
+        <label for="priority_reason">Priority Reason (Required)</label>
+        <input id="priority_reason" name="priority_reason" type="text" placeholder="e.g. Age 75+ / Chest pain" />
+      </div>
+
+      <label for="reason">Reason for Visit (optional)</label>
+      <input id="reason" name="reason" type="text" placeholder="e.g. Fever, Checkup" />
+
+      <div class="row" style="margin-top:18px;">
+        <button class="btn" type="submit">Generate Walk-In Token</button>
+        <a class="btn btn-dark" href="{% url 'clinics:reception_queue' %}">Back to Queue</a>
+      </div>
+    </form>
+  </div>
+  <script>
+    function toggleReason(val) {
+      document.getElementById("priorityReasonWrap").style.display = (val === "normal") ? "none" : "block";
+    }
+  </script>
+{% endblock %}

@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Visit Notes - Token #{{ appt.token_number }}{% endblock %}
+{% block content %}
+  {% if report_links %}
+    <div class="card">
+      <h3 style="margin-top:0;">Uploaded Reports ({{ report_links|length }})</h3>
+      <div class="row">
+        {% for rep in report_links %}
+          <a class="btn btn-sm btn-dark" href="{{ rep.url }}">Download: {{ rep.title }}</a>
+        {% endfor %}
+      </div>
+    </div>
+  {% endif %}
+
+  <div class="card">
+    <h2 style="margin-top:0;">Token #{{ appt.token_number }} — {{ appt.family_member.name }}</h2>
+    <p style="color:var(--text-muted);">{{ appt.family_member.age }}y, {{ appt.family_member.gender }} • {{ appt.date }}</p>
+
+    <form method="post">
+      {% csrf_token %}
+      <label for="diagnosis_summary">Diagnosis / Summary</label>
+      <textarea id="diagnosis_summary" name="diagnosis_summary" rows="3">{{ visit.diagnosis_summary }}</textarea>
+
+      <label for="private_notes">Private Doctor Notes (hidden from patient)</label>
+      <textarea id="private_notes" name="private_notes" rows="3">{{ visit.private_notes }}</textarea>
+
+      <label for="follow_up_date">Follow-up Date (optional)</label>
+      <input id="follow_up_date" name="follow_up_date" type="date" value="{{ visit.follow_up_date|date:'Y-m-d' }}" />
+
+      <div class="row" style="margin-top:16px;">
+        <button class="btn" type="submit">Save & Mark Completed</button>
+        <a class="btn btn-dark" href="{% url 'clinics:doctor_queue' %}">Back to Queue</a>
+      </div>
+    </form>
+  </div>
+
+  {% if history %}
+    <div class="card">
+      <h3 style="margin-top:0;">Previous Visits</h3>
+      {% for h in history %}
+        <div style="border-top:1px solid var(--border); padding-top:8px; margin-top:8px;">
+          <strong>{{ h.appointment.date }}</strong> (Token #{{ h.appointment.token_number }})<br>
+          <small style="color:var(--text-muted);">{{ h.diagnosis_summary|default:"No summary" }}</small>
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+{% endblock %}

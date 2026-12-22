@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}Receipt {{ payment.receipt_number }}{% endblock %}
+{% block content %}
+  <style>
+    .receipt-card {
+      background: #ffffff;
+      color: #0f172a;
+      border: 1px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 28px 24px;
+      box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+    }
+    .receipt-header {
+      text-align: center;
+      border-bottom: 2px solid #0f172a;
+      padding-bottom: 14px;
+      margin-bottom: 18px;
+    }
+    .receipt-clinic-name {
+      margin: 0 0 6px 0;
+      color: #0f172a;
+      font-size: 1.9rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+    .receipt-clinic-address {
+      margin: 0;
+      color: #334155;
+      font-size: 0.92rem;
+      line-height: 1.4;
+    }
+    .receipt-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 18px;
+    }
+    .receipt-table td {
+      padding: 9px 0;
+      border-bottom: 1px solid #e2e8f0;
+      font-size: 0.96rem;
+      color: #0f172a;
+    }
+    .receipt-table td:first-child {
+      font-weight: 700;
+      color: #334155;
+      width: 42%;
+    }
+    .receipt-table td:last-child {
+      text-align: right;
+    }
+    .receipt-total td {
+      border-top: 2px solid #0f172a;
+      border-bottom: none;
+      padding-top: 12px;
+      font-size: 1.2rem;
+      font-weight: 800;
+      color: #0f172a;
+    }
+    .receipt-footer {
+      text-align: center;
+      font-size: 0.85rem;
+      color: #64748b;
+      margin-top: 14px;
+    }
+    .receipt-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 16px;
+    }
+    @media print {
+      header, .msg, .receipt-actions {
+        display: none !important;
+      }
+      body {
+        background: #ffffff !important;
+      }
+      .container {
+        max-width: 100% !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      .receipt-card {
+        border: 1px solid #000000 !important;
+        box-shadow: none !important;
+      }
+    }
+  </style>
+
+  <div class="receipt-card">
+    <div class="receipt-header">
+      <h1 class="receipt-clinic-name">{{ clinic.name|default:"City Clinic" }}</h1>
+      <p class="receipt-clinic-address">
+        {{ clinic.address }}<br>
+        {{ clinic.phone }}
+      </p>
+    </div>
+
+    <table class="receipt-table">
+      <tr>
+        <td>Receipt No</td>
+        <td>{{ payment.receipt_number }}</td>
+      </tr>
+      <tr>
+        <td>Date &amp; Time</td>
+        <td>{{ payment.paid_at|date:"M d, Y H:i" }}</td>
+      </tr>
+      <tr>
+        <td>Patient</td>
+        <td>{{ appt.family_member.name }} (Token #{{ appt.token_number }})</td>
+      </tr>
+      <tr>
+        <td>Doctor</td>
+        <td>{{ appt.doctor.name }}</td>
+      </tr>
+      <tr>
+        <td>Payment Mode</td>
+        <td>{{ payment.get_mode_display }}</td>
+      </tr>
+      <tr class="receipt-total">
+        <td>Amount Paid</td>
+        <td>₹{{ payment.amount }}</td>
+      </tr>
+    </table>
+
+    <div class="receipt-footer">
+      Thank you for visiting {{ clinic.name|default:"City Clinic" }}. Get well soon!
+    </div>
+  </div>
+
+  <div class="receipt-actions">
+    <button class="btn" type="button" style="background:#2563eb; color:#ffffff !important;" onclick="window.print()">Print Receipt</button>
+    <a class="btn btn-dark" style="background:#f1f5f9; color:#0f172a !important; border:1px solid #cbd5e1;" href="{% url 'clinics:reception_queue' %}">Back</a>
+  </div>
+{% endblock %}

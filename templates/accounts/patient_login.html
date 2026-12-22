@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Patient Login - {{ clinic.name|default:"City Clinic" }}{% endblock %}
+{% block content %}
+  <div class="card">
+    <h2 style="margin-top:0;">Patient Login (OTP)</h2>
+    <p style="color:var(--text-muted); margin-top:4px;">Enter your 10-digit mobile number to receive a verification code.</p>
+    <form method="post">
+      {% csrf_token %}
+      <label for="phone">Mobile Number (10 digits)</label>
+      <input id="phone" name="phone" type="tel" placeholder="9876543210" required />
+
+      <label style="display:flex; gap:10px; align-items:flex-start; font-weight:500; color:var(--text); margin-top:16px;">
+        <input type="checkbox" name="consent" style="width:auto; margin-top:4px;" required />
+        <span>{{ clinic.consent_text|default:"I agree to let the clinic store my basic health and booking details to manage my appointment." }}</span>
+      </label>
+
+      <div style="margin-top:18px;">
+        <button class="btn" type="submit">Send OTP</button>
+      </div>
+    </form>
+  </div>
+{% endblock %}

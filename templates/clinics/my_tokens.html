@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}My Tokens{% endblock %}
+{% block content %}
+  <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
+    <h2 style="margin:0;">My Tokens</h2>
+    <a class="btn btn-sm" href="{% url 'clinics:book_token' %}">+ Book New</a>
+  </div>
+  {% for item in items %}
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <span class="token-num">#{{ item.appt.token_number }}</span>
+        <span class="badge badge-{{ item.appt.status }}">{{ item.appt.get_status_display }}</span>
+      </div>
+      <p style="margin:6px 0;">
+        <strong>{{ item.appt.family_member.name }}</strong> with <strong>{{ item.appt.doctor.name }}</strong><br>
+        Date: {{ item.appt.date }}<br>
+        {% if item.appt.status == "booked" or item.appt.status == "checked_in" %}
+          Current Token: <strong>#{{ item.current_token }}</strong> |
+          Ahead: <strong>{{ item.people_ahead }}</strong> |
+          Est. Wait: <strong>{{ item.est_wait }} min</strong>
+        {% endif %}
+      </p>
+
+      {% if item.report_links %}
+        <div class="row">
+          {% for rep in item.report_links %}
+            <a class="btn btn-sm btn-dark" href="{{ rep.url }}">Download: {{ rep.title }}</a>
+          {% endfor %}
+        </div>
+      {% endif %}
+
+      <div class="row">
+        {% if item.appt.status == "booked" or item.appt.status == "checked_in" %}
+          <a class="btn btn-sm btn-dark" href="{% url 'clinics:reschedule' item.appt.pk %}">Reschedule</a>
+          <form method="post" action="{% url 'clinics:cancel_token' item.appt.pk %}">
+            {% csrf_token %}
+            <button class="btn btn-sm btn-danger" type="submit">Cancel</button>
+          </form>
+        {% endif %}
+        {% if item.payment %}
+          <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt</a>
+        {% endif %}
+        {% if item.appt.status == "completed" and not item.has_feedback %}
+          <a class="btn btn-sm" href="{% url 'clinics:feedback' item.appt.pk %}">Rate Visit</a>
+        {% endif %}
+      </div>
+    </div>
+  {% empty %}
+    <div class="card">
+      <p>No tokens booked yet.</p>
+      <a class="btn" href="{% url 'clinics:book_token' %}">Book Your First Token</a>
+    </div>
+  {% endfor %}
+{% endblock %}

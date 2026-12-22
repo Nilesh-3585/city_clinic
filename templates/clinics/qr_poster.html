@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}QR Poster - {{ clinic.name|default:"City Clinic" }}{% endblock %}
+{% block content %}
+  <style>
+    .poster-card {
+      background: #ffffff;
+      color: #0f172a;
+      border: 3px solid #0f172a;
+      border-radius: 16px;
+      padding: 36px 24px;
+      text-align: center;
+    }
+    .poster-card h1 {
+      font-size: 2.2rem;
+      margin: 0 0 8px 0;
+      color: #0f172a;
+    }
+    .poster-card p {
+      color: #334155;
+      font-size: 1.05rem;
+      margin: 6px 0;
+    }
+    .poster-qr {
+      margin: 24px auto;
+      padding: 12px;
+      border: 2px solid #0f172a;
+      border-radius: 12px;
+      display: inline-block;
+      background: #ffffff;
+    }
+    @media print {
+      header, .msg, .poster-actions { display: none !important; }
+      body { background: #ffffff !important; }
+      .container { max-width: 100% !important; padding: 0 !important; }
+      .poster-card { border: 2px solid #000000 !important; box-shadow: none !important; }
+    }
+  </style>
+
+  <div class="poster-card">
+    <h1>{{ clinic.name|default:"City Clinic" }}</h1>
+    <p>{{ clinic.address }}</p>
+    <p><strong>Scan to Book Your Token &amp; Track Live Queue</strong></p>
+
+    <div class="poster-qr">
+      <img src="{{ qr_image_url }}" alt="QR Code for Token Booking" width="280" height="280" />
+    </div>
+
+    <p style="font-size:0.95rem; word-break:break-all;">{{ booking_url }}</p>
+    <p style="margin-top:16px; font-weight:700;">Phone: {{ clinic.phone }}</p>
+  </div>
+
+  <div class="row poster-actions" style="margin-top:16px;">
+    <button class="btn" type="button" onclick="window.print()">Print QR Poster</button>
+    <a class="btn btn-dark" href="{% url 'clinics:admin_dashboard' %}">Back to Dashboard</a>
+  </div>
+{% endblock %}

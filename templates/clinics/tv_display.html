@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TV Display — {{ clinic.name|default:"City Clinic" }}</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #0b1120;
+      color: #f1f5f9;
+      padding: 28px;
+    }
+    .tv-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 2px solid #26354d;
+      padding-bottom: 16px;
+      margin-bottom: 28px;
+    }
+    .tv-title { font-size: 2.2rem; font-weight: 800; margin: 0; }
+    .tv-controls button {
+      background: #2563eb;
+      color: #ffffff;
+      border: none;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-weight: 700;
+      cursor: pointer;
+      margin-left: 8px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr;
+      gap: 28px;
+    }
+    .panel {
+      background: #131c2e;
+      border: 2px solid #26354d;
+      border-radius: 16px;
+      padding: 32px;
+      text-align: center;
+    }
+    .now-token {
+      font-size: 7rem;
+      font-weight: 900;
+      color: #38bdf8;
+      margin: 12px 0;
+    }
+    .now-name { font-size: 2rem; font-weight: 700; }
+    .next-list { text-align: left; }
+    .next-item {
+      display: flex;
+      justify-content: space-between;
+      padding: 14px 16px;
+      border-bottom: 1px solid #26354d;
+      font-size: 1.4rem;
+    }
+    .delay-banner {
+      background: rgba(245, 158, 11, 0.2);
+      border: 2px solid #f59e0b;
+      color: #fbbf24;
+      padding: 14px;
+      border-radius: 12px;
+      font-size: 1.3rem;
+      font-weight: 700;
+      margin-bottom: 20px;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div class="tv-header">
+    <div>
+      <h1 class="tv-title">{{ clinic.name|default:"City Clinic" }}</h1>
+      <div style="color:#94a3b8; font-size:1.1rem;">{{ doctor.name|default:"" }} • {{ today }}</div>
+    </div>
+    <div class="tv-controls">
+      <select id="voiceLang" style="padding:10px; border-radius:8px; background:#1e293b; color:#fff; border:1px solid #334155;">
+        <option value="en-IN">English</option>
+        <option value="hi-IN">हिन्दी</option>
+        <option value="gu-IN">ગુજરાતી</option>
+      </select>
+      <button type="button" id="voiceBtn" onclick="toggleVoice()">🔊 Voice: ON</button>
+    </div>
+  </div>
+
+  {% if doctor and doctor.delay_announcement %}
+    <div class="delay-banner">Notice: {{ doctor.delay_announcement }}</div>
+  {% endif %}
+
+  <div class="grid">
+    <div class="panel">
+      <div style="color:#94a3b8; font-size:1.5rem; letter-spacing:0.1em;">NOW CALLING</div>
+      {% if current_called %}
+        <div class="now-token" id="calledToken">#{{ current_called.token_number }}</div>
+        <div class="now-name">{{ current_called.family_member.name }}</div>
+      {% else %}
+        <div class="now-token">--</div>
+        <div class="now-name" style="color:#94a3b8;">Waiting...</div>
+      {% endif %}
+    </div>
+
+    <div class="panel next-list">
+      <div style="color:#94a3b8; font-size:1.3rem; margin-bottom:12px; letter-spacing:0.08em;">NEXT IN QUEUE</div>
+      {% for appt in upcoming %}
+        <div class="next-item">
+          <strong>#{{ appt.token_number }}</strong>
+          <span>{{ appt.family_member.name }}</span>
+        </div>
+      {% empty %}
+        <p style="color:#94a3b8;">No waiting patients.</p>
+      {% endfor %}
+    </div>
+  </div>
+
+  <script>
+    let voiceEnabled = localStorage.getItem("tv_voice") !== "off";
+    const voiceBtn = document.getElementById("voiceBtn");
+    const langSel = document.getElementById("voiceLang");
+    langSel.value = localStorage.getItem("tv_lang") || "en-IN";
+    langSel.addEventListener("change", () => localStorage.setItem("tv_lang", langSel.value));
+
+    function updateBtn() {
+      voiceBtn.textContent = voiceEnabled ? "🔊 Voice: ON" : "🔇 Voice: OFF";
+    }
+    function toggleVoice() {
+      voiceEnabled = !voiceEnabled;
+      localStorage.setItem("tv_voice", voiceEnabled ? "on" : "off");
+      updateBtn();
+    }
+    updateBtn();
+
+    const calledEl = document.getElementById("calledToken");
+    const currentText = calledEl ? calledEl.textContent.trim() : "";
+    const lastSpoken = sessionStorage.getItem("last_spoken_token");
+
+    if (voiceEnabled && currentText && currentText !== "--" && currentText !== lastSpoken && "speechSynthesis" in window) {
+      sessionStorage.setItem("last_spoken_token", currentText);
+      const lang = langSel.value;
+      const num = currentText.replace("#", "");
+      let msg = `Token number ${num}, please proceed to the doctor's cabin.`;
+      if (lang === "hi-IN") msg = `टोकन नंबर ${num}, कृपया डॉक्टर के केबिन में आएं।`;
+      if (lang === "gu-IN") msg = `ટોકન નંબર ${num}, કૃપા કરીને ડોક્ટરના કેબિનમાં આવો.`;
+      const utter = new SpeechSynthesisUtterance(msg);
+      utter.lang = lang;
+      window.speechSynthesis.speak(utter);
+    }
+
+    setTimeout(() => {
+      if (!document.hidden) location.reload();
+    }, 6000);
+  </script>
+</body>
+</html>

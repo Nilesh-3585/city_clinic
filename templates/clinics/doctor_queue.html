@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Doctor Queue - {{ doctor.name|default:"Doctor" }}{% endblock %}
+{% block content %}
+  <h2 style="margin-top:0;">{{ doctor.name|default:"Doctor" }} — Today's Queue ({{ today }})</h2>
+
+  {% if doctor %}
+    <div class="card">
+      <h3 style="margin-top:0;">Delay / Leave Announcement</h3>
+      <form method="post">
+        {% csrf_token %}
+        <label for="delay_announcement">Message to waiting patients</label>
+        <input id="delay_announcement" name="delay_announcement" type="text" value="{{ doctor.delay_announcement }}" placeholder="e.g. Running 15 minutes late" />
+        <label style="display:flex; gap:8px; align-items:center; color:var(--text); margin-top:10px;">
+          <input type="checkbox" name="on_leave" style="width:auto;" {% if doctor.on_leave %}checked{% endif %} />
+          <span>Mark myself On Leave today</span>
+        </label>
+        <div style="margin-top:12px;">
+          <button class="btn btn-sm" type="submit">Update Status</button>
+        </div>
+      </form>
+    </div>
+  {% endif %}
+
+  {% for appt in queue %}
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div>
+          <span class="token-num">#{{ appt.token_number }}</span>
+          {% if appt.priority != "normal" %}
+            <span class="badge badge-cancelled" style="margin-left:6px;">{{ appt.get_priority_display }}</span>
+          {% endif %}
+        </div>
+        <span class="badge badge-{{ appt.status }}">{{ appt.get_status_display }}</span>
+      </div>
+      <p style="margin:6px 0;">
+        <strong>{{ appt.family_member.name }}</strong> ({{ appt.family_member.age }}y, {{ appt.family_member.gender }})
+        {% if appt.reason_for_visit %}<br><small style="color:var(--text-muted);">Reason: {{ appt.reason_for_visit }}</small>{% endif %}
+      </p>
+      <div class="row">
+        {% if appt.status == "booked" or appt.status == "checked_in" %}
+          <form method="post" action="{% url 'clinics:queue_action' appt.pk 'call' %}">{% csrf_token %}<button class="btn btn-sm">Call</button></form>
+        {% endif %}
+        <a class="btn btn-sm btn-dark" href="{% url 'clinics:visit_notes' appt.pk %}">Notes / Follow-up</a>
+      </div>
+    </div>
+  {% empty %}
+    <div class="card"><p>No patients in queue today.</p></div>
+  {% endfor %}
+{% endblock %}

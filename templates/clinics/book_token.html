@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Book Token{% endblock %}
+{% block content %}
+  <div class="card">
+    <h2 style="margin-top:0;">Book a Token</h2>
+    <form method="post" autocomplete="off">
+      {% csrf_token %}
+      <label for="doctor_id">Doctor</label>
+      <select id="doctor_id" name="doctor_id" required>
+        {% for doc in doctors %}
+          <option value="{{ doc.pk }}">{{ doc.name }} (₹{{ doc.consultation_fee }})</option>
+        {% endfor %}
+      </select>
+
+      <label for="date">Date</label>
+      <input id="date" name="date" type="date" value="{{ today }}" min="{{ today }}" max="{{ max_date }}" required />
+
+      <label for="family_member_id">Patient</label>
+      <select id="family_member_id" name="family_member_id" onchange="toggleNew(this.value)" required>
+        <option value="" selected disabled>-- Select Patient --</option>
+        {% for member in family_members %}
+          <option value="{{ member.pk }}">{{ member.name }} ({{ member.age }} yrs, {{ member.relation }})</option>
+        {% endfor %}
+        <option value="new">+ Add New Patient</option>
+      </select>
+
+      <div id="new-member-fields" style="display:none;">
+        <label for="new_member_name">Patient Name</label>
+        <input id="new_member_name" name="new_member_name" type="text" placeholder="e.g. Rajesh Patel" />
+        <label for="new_member_age">Age</label>
+        <input id="new_member_age" name="new_member_age" type="number" min="0" max="120" placeholder="e.g. 34" />
+        <label for="new_member_gender">Gender</label>
+        <select id="new_member_gender" name="new_member_gender">
+          <option value="M">Male</option>
+          <option value="F">Female</option>
+          <option value="O">Other</option>
+        </select>
+      </div>
+
+      <label for="reason">Reason for Visit (optional)</label>
+      <input id="reason" name="reason" type="text" placeholder="e.g. Fever, Follow-up" />
+
+      <div style="margin-top:16px;">
+        <button class="btn" type="submit">Confirm Token</button>
+      </div>
+    </form>
+  </div>
+  <script>
+    function toggleNew(val) {
+      document.getElementById("new-member-fields").style.display = (val === "new") ? "block" : "none";
+    }
+  </script>
+{% endblock %}

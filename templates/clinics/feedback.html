@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Feedback - Token #{{ appt.token_number }}{% endblock %}
+{% block content %}
+  <div class="card">
+    <h2 style="margin-top:0;">Rate Your Visit</h2>
+    <p style="color:var(--text-muted);">Token #{{ appt.token_number }} with {{ appt.doctor.name }} ({{ appt.date }})</p>
+    <form method="post">
+      {% csrf_token %}
+      <label for="rating">Rating (1–5)</label>
+      <select id="rating" name="rating" required>
+        <option value="5">5 — Excellent</option>
+        <option value="4">4 — Good</option>
+        <option value="3">3 — Average</option>
+        <option value="2">2 — Poor</option>
+        <option value="1">1 — Very Poor</option>
+      </select>
+
+      <label for="comment">Comment (optional)</label>
+      <textarea id="comment" name="comment" rows="3" placeholder="Share your experience..."></textarea>
+
+      <div class="row" style="margin-top:16px;">
+        <button class="btn" type="submit">Submit Feedback</button>
+        <a class="btn btn-dark" href="{% url 'clinics:my_tokens' %}">Cancel</a>
+      </div>
+    </form>
+  </div>
+{% endblock %}

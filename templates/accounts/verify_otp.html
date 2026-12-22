@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Verify OTP - {{ clinic.name|default:"City Clinic" }}{% endblock %}
+{% block content %}
+  <div class="card">
+    <h2 style="margin-top:0;">Enter OTP</h2>
+    <p style="color:var(--text-muted);">Sent to <strong style="color:var(--text);">{{ phone }}</strong></p>
+    {% if dev_test_otp %}
+      <div class="msg info">Development Test OTP: <strong>{{ dev_test_otp }}</strong></div>
+    {% endif %}
+    <form method="post">
+      {% csrf_token %}
+      <label for="otp">6-digit OTP</label>
+      <input id="otp" name="otp" type="text" maxlength="6" pattern="[0-9]{6}" placeholder="123456" required />
+      <div style="margin-top:18px;">
+        <button class="btn" type="submit">Verify & Continue</button>
+      </div>
+    </form>
+    <p style="margin-top:14px;"><a href="{% url 'accounts:patient_login' %}">Change phone / Resend OTP</a></p>
+  </div>
+{% endblock %}

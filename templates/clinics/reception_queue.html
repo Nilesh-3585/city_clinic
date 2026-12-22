@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}Reception Queue - {{ clinic.name|default:"City Clinic" }}{% endblock %}
+{% block content %}
+  <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
+    <div>
+      <h2 style="margin:0;">Reception Queue</h2>
+      <small style="color:var(--text-muted);">{{ today }} • Auto-refreshes every 8s <span id="refreshState">(Live)</span></small>
+    </div>
+    <a class="btn btn-sm" href="{% url 'clinics:walkin_book' %}">+ Add Walk-In</a>
+  </div>
+
+  {% if doctors|length > 1 %}
+    <div class="row" style="margin-bottom:12px;">
+      {% for doc in doctors %}
+        <a class="btn btn-sm {% if doctor and doc.pk == doctor.pk %}{% else %}btn-dark{% endif %}" href="?doctor={{ doc.pk }}">{{ doc.name }}</a>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <div>
+        <small style="color:var(--text-muted);">NOW CALLING</small>
+        <div class="token-num">
+          {% if current_called %}#{{ current_called.token_number }}{% else %}--{% endif %}
+        </div>
+      </div>
+      <div>
+        {% if current_called %}
+          <strong>{{ current_called.family_member.name }}</strong><br>
+          <span class="badge badge-called">In Cabin</span>
+        {% else %}
+          <span style="color:var(--text-muted);">No patient called yet</span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+  {% for item in queue_items %}
+    {% with appt=item.appt %}
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div>
+          <span class="token-num">#{{ appt.token_number }}</span>
+          {% if appt.priority != "normal" %}
+            <span class="badge badge-cancelled" style="margin-left:6px;">{{ appt.get_priority_display }}</span>
+          {% endif %}
+          {% if appt.is_walkin %}
+            <span class="badge" style="margin-left:4px;">Walk-in</span>
+          {% endif %}
+        </div>
+        <span class="badge badge-{{ appt.status }}">{{ appt.get_status_display }}</span>
+      </div>
+      <p style="margin:6px 0;">
+        <strong>{{ appt.family_member.name }}</strong> ({{ appt.family_member.age }}y, {{ appt.family_member.gender }})
+        {% if appt.reason_for_visit %}<br><small style="color:var(--text-muted);">Reason: {{ appt.reason_for_visit }}</small>{% endif %}
+        {% if appt.priority_reason %}<br><small style="color:var(--danger-text);">Priority reason: {{ appt.priority_reason }}</small>{% endif %}
+      </p>
+
+      {% if item.report_links %}
+        <div style="margin-top:8px;">
+          <small style="color:var(--text-muted);">Uploaded Reports ({{ item.report_links|length }}):</small>
+          <div class="row" style="margin-top:4px;">
+            {% for rep in item.report_links %}
+              <a class="btn btn-sm btn-dark" href="{{ rep.url }}">{{ rep.title }}</a>
+            {% endfor %}
+          </div>
+        </div>
+      {% endif %}
+
+      {% if appt.status != "cancelled" %}
+        <div class="row">
+          {% if appt.status == "booked" %}
+            <form method="post" action="{% url 'clinics:queue_action' appt.pk 'check_in' %}">{% csrf_token %}<button class="btn btn-sm btn-dark">Check In</button></form>
+          {% endif %}
+          {% if appt.status == "booked" or appt.status == "checked_in" %}
+            <form method="post" action="{% url 'clinics:queue_action' appt.pk 'call' %}">{% csrf_token %}<button class="btn btn-sm">Call</button></form>
+            <form method="post" action="{% url 'clinics:queue_action' appt.pk 'skip' %}">{% csrf_token %}<button class="btn btn-sm btn-dark">Skip</button></form>
+          {% endif %}
+          {% if appt.status == "called" %}
+            <form method="post" action="{% url 'clinics:queue_action' appt.pk 'complete' %}">{% csrf_token %}<button class="btn btn-sm">Complete</button></form>
+          {% endif %}
+          {% if appt.status == "skipped" %}
+            <form method="post" action="{% url 'clinics:queue_action' appt.pk 'recall' %}">{% csrf_token %}<button class="btn btn-sm">Recall</button></form>
+          {% endif %}
+          {% if appt.status != "completed" %}
+            <form method="post" action="{% url 'clinics:queue_action' appt.pk 'no_show' %}">{% csrf_token %}<button class="btn btn-sm btn-danger">No Show</button></form>
+          {% endif %}
+        </div>
+
+        <div class="row" style="margin-top:8px;">
+          <a class="btn btn-sm btn-dark" href="{% url 'clinics:upload_report' appt.pk %}">Upload Report</a>
+          {% if item.report_wa %}
+            <a class="btn btn-sm" style="background:#16a34a; color:#ffffff !important;" href="{{ item.report_wa }}" target="_blank" rel="noopener">Send Report WA</a>
+          {% endif %}
+          {% if item.payment %}
+            <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt (₹{{ item.payment.amount }})</a>
+          {% else %}
+            <a class="btn btn-sm btn-dark" href="{% url 'clinics:record_payment' appt.pk %}">Pay / Receipt</a>
+          {% endif %}
+          {% if item.wa_link %}
+            <a class="btn btn-sm btn-dark" href="{{ item.wa_link }}" target="_blank" rel="noopener">WhatsApp</a>
+          {% endif %}
+          {% if item.followup_wa %}
+            <a class="btn btn-sm btn-dark" href="{{ item.followup_wa }}" target="_blank" rel="noopener">Follow-up WA</a>
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
+    {% endwith %}
+  {% empty %}
+    <div class="card"><p>No tokens booked for today yet.</p></div>
+  {% endfor %}
+
+  <script>
+    let timer = null;
+    const stateEl = document.getElementById("refreshState");
+    function startRefresh() {
+      if (timer) return;
+      timer = setInterval(() => {
+        if (!document.hidden) location.reload();
+      }, 8000);
+      if (stateEl) stateEl.textContent = "(Live)";
+    }
+    function stopRefresh() {
+      clearInterval(timer);
+      timer = null;
+      if (stateEl) stateEl.textContent = "(Paused)";
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) stopRefresh();
+      else startRefresh();
+    });
+    startRefresh();
+  </script>
+{% endblock %}

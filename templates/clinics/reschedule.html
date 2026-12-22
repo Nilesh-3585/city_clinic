@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Reschedule Token{% endblock %}
+{% block content %}
+  <div class="card">
+    <h2 style="margin-top:0;">Reschedule Token #{{ appt.token_number }}</h2>
+    <p>{{ appt.family_member.name }} with {{ appt.doctor.name }} (currently {{ appt.date }})</p>
+    <form method="post">
+      {% csrf_token %}
+      <label for="date">New Date</label>
+      <input id="date" name="date" type="date" value="{{ today }}" min="{{ today }}" max="{{ max_date }}" required />
+      <div style="margin-top:16px;">
+        <button class="btn" type="submit">Confirm Reschedule</button>
+      </div>
+    </form>
+  </div>
+{% endblock %}

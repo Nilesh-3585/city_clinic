@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}{{ clinic.name|default:"City Clinic" }} - Book Token{% endblock %}
+{% block content %}
+  <div class="card">
+    <h1 style="margin-top:0;">{{ clinic.name|default:"City Clinic" }}</h1>
+    <p>{{ clinic.tagline|default:"Fast, Friendly Token Booking" }}</p>
+    <p><strong>City:</strong> {{ clinic.city|default:"Ahmedabad" }}<br>
+       <strong>Address:</strong> {{ clinic.address }}<br>
+       <strong>Phone:</strong> {{ clinic.phone }}</p>
+    {% if user.is_authenticated %}
+      <a class="btn" href="{% url 'clinics:book_token' %}">Book a Token</a>
+    {% else %}
+      <a class="btn" href="{% url 'accounts:patient_login' %}">Book a Token (Phone OTP)</a>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2 style="margin-top:0;">Our Doctors</h2>
+    {% for doc in doctors %}
+      <div style="border-top:1px solid #ddd; padding-top:10px; margin-top:10px;">
+        <strong>{{ doc.name }}</strong> — {{ doc.specialization }}<br>
+        Fee: ₹{{ doc.consultation_fee }} | Daily limit: {{ doc.daily_token_limit }} tokens
+        {% if doc.on_leave %}<span class="badge" style="background:#ffe0e0;">On Leave</span>{% endif %}
+        {% if doc.delay_announcement %}<div class="msg info" style="margin-top:8px;">{{ doc.delay_announcement }}</div>{% endif %}
+      </div>
+    {% empty %}
+      <p>No doctors configured yet.</p>
+    {% endfor %}
+  </div>
+{% endblock %}
