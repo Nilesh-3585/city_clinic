@@ -10,7 +10,7 @@ SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "dev-insecure-key-change-me")
 DEBUG = os.getenv("DJANGO_DEBUG", "False").lower() == "true"
 ALLOWED_HOSTS = [h.strip() for h in os.getenv("DJANGO_ALLOWED_HOSTS", "127.0.0.1,localhost,*").split(",") if h.strip()]
 
-SHOW_TEST_OTP = DEBUG and os.getenv("SHOW_TEST_OTP", "False").lower() == "true"
+SHOW_TEST_OTP = os.getenv("SHOW_TEST_OTP", "False").lower() == "true"
 
 INSTALLED_APPS = [
     "config.apps.MongoAdminConfig",
