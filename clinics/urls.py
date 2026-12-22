@@ -16,10 +16,11 @@ urlpatterns = [
     path("queue/<str:pk>/<str:action>/", views.queue_action_view, name="queue_action"),
     path("doctor/", views.doctor_queue_view, name="doctor_queue"),
     path("doctor/visit/<str:pk>/", views.visit_notes_view, name="visit_notes"),
-    # Stage 4: Reports, Payments & Receipts
+    # Stage 4: Reports, Payments, Refunds & Receipts
     path("reports/upload/<str:pk>/", views.upload_report_view, name="upload_report"),
     path("reports/download/<str:token>/", views.download_report_view, name="download_report"),
     path("payments/record/<str:pk>/", views.record_payment_view, name="record_payment"),
+    path("payments/<str:pk>/refund/", views.mark_refunded_view, name="mark_refunded"),
     path("payments/receipt/<str:pk>/", views.receipt_view, name="receipt"),
     # Stage 5: Admin Dashboard, CSV, TV Display & QR Poster
     path("admin-dashboard/", views.admin_dashboard_view, name="admin_dashboard"),

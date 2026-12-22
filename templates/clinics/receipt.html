@@ -29,6 +29,20 @@
       font-size: 0.92rem;
       line-height: 1.4;
     }
+    .receipt-refund-banner {
+      margin: 0 0 16px 0;
+      padding: 10px 14px;
+      border: 1.5px solid #dc2626;
+      border-radius: 8px;
+      background: #fef2f2;
+      color: #991b1b;
+      text-align: center;
+      font-size: 0.92rem;
+    }
+    .receipt-refund-banner strong {
+      font-size: 1rem;
+      letter-spacing: 0.04em;
+    }
     .receipt-table {
       width: 100%;
       border-collapse: collapse;
@@ -55,6 +69,13 @@
       font-size: 1.2rem;
       font-weight: 800;
       color: #0f172a;
+    }
+    .receipt-refund-row td {
+      color: #991b1b;
+      font-weight: 700;
+    }
+    .receipt-refund-row td:first-child {
+      color: #991b1b;
     }
     .receipt-footer {
       text-align: center;
@@ -83,6 +104,11 @@
         border: 1px solid #000000 !important;
         box-shadow: none !important;
       }
+      .receipt-refund-banner {
+        border: 1.5px solid #000000 !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+      }
     }
   </style>
 
@@ -94,6 +120,16 @@
         {{ clinic.phone }}
       </p>
     </div>
+
+    {% if payment.refunded_at %}
+      <div class="receipt-refund-banner">
+        <strong>REFUNDED</strong> — ₹{{ payment.refunded_amount }} returned via {{ payment.get_refund_mode_display }}
+        {% if payment.refund_reference %} (Ref: {{ payment.refund_reference }}){% endif %}<br>
+        <small>
+          Processed on {{ payment.refunded_at|date:"M d, Y H:i" }}{% if payment.refunded_by %} by {{ payment.refunded_by.username }}{% endif %}
+        </small>
+      </div>
+    {% endif %}
 
     <table class="receipt-table">
       <tr>
@@ -118,8 +154,30 @@
       </tr>
       <tr class="receipt-total">
         <td>Amount Paid</td>
-        <td>₹{{ payment.amount }}</td>
+        <td>
+          {% if payment.refunded_at %}
+            <span style="text-decoration:line-through; color:#64748b; font-weight:600; margin-right:6px;">₹{{ payment.amount }}</span>₹0.00
+          {% else %}
+            ₹{{ payment.amount }}
+          {% endif %}
+        </td>
       </tr>
+      {% if payment.refunded_at %}
+        <tr class="receipt-refund-row">
+          <td>Refunded</td>
+          <td>−₹{{ payment.refunded_amount }} ({{ payment.get_refund_mode_display }})</td>
+        </tr>
+        {% if payment.refund_reference %}
+          <tr class="receipt-refund-row">
+            <td>Refund Ref</td>
+            <td>{{ payment.refund_reference }}</td>
+          </tr>
+        {% endif %}
+        <tr class="receipt-refund-row">
+          <td>Refunded On</td>
+          <td>{{ payment.refunded_at|date:"M d, Y H:i" }}</td>
+        </tr>
+      {% endif %}
     </table>
 
     <div class="receipt-footer">

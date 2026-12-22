@@ -194,7 +194,22 @@ class Payment(models.Model):
     )
     paid_at = models.DateTimeField(auto_now_add=True)
 
+    # Refund tracking
+    refunded_at = models.DateTimeField(null=True, blank=True)
+    refunded_amount = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    refund_mode = models.CharField(max_length=10, choices=MODE_CHOICES, null=True, blank=True)
+    refund_reference = models.CharField(max_length=64, blank=True, default="")
+    refunded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="refunds_processed",
+    )
+
     def __str__(self):
+        if self.refunded_at:
+            return f"{self.receipt_number} - ₹{self.amount} ({self.mode}) [REFUNDED]"
         return f"{self.receipt_number} - ₹{self.amount} ({self.mode})"
 
 

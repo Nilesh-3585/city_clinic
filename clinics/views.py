@@ -1,7 +1,7 @@
 import csv
 import os
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from urllib.parse import quote
 from django.conf import settings
 from django.contrib import messages
@@ -324,7 +324,6 @@ def reception_queue_view(request):
     done_items = []
     current_called = None
     next_waiting = None
-    collected_total = 0
 
     STATUS_ORDER = {
         Appointment.STATUS_CALLED: 0,
@@ -336,6 +335,11 @@ def reception_queue_view(request):
         Appointment.PRIORITY_EMERGENCY: 0,
         Appointment.PRIORITY_SENIOR: 1,
         Appointment.PRIORITY_NORMAL: 2,
+    }
+    DONE_ORDER = {
+        Appointment.STATUS_COMPLETED: 0,
+        Appointment.STATUS_NO_SHOW: 1,
+        Appointment.STATUS_CANCELLED: 2,
     }
 
     login_url = request.build_absolute_uri(reverse("accounts:patient_login"))
@@ -377,9 +381,6 @@ def reception_queue_view(request):
                 followup_wa = _whatsapp_url(phone, fu_msg)
 
             payment = getattr(appt, "payment", None)
-            if payment:
-                collected_total += payment.amount
-
             item = {
                 "appt": appt,
                 "payment": payment,
@@ -406,7 +407,12 @@ def reception_queue_view(request):
                 x["appt"].token_number,
             )
         )
-        done_items.sort(key=lambda x: x["appt"].token_number)
+        done_items.sort(
+            key=lambda x: (
+                DONE_ORDER.get(x["appt"].status, 9),
+                x["appt"].token_number,
+            )
+        )
 
         next_waiting = next(
             (
@@ -416,6 +422,31 @@ def reception_queue_view(request):
             ),
             None,
         )
+
+    # Later-day refund aware totals:
+    # Gross collected = payments recorded for today's appointments
+    # Refunded today  = any payment refunded today (even if originally paid on an earlier day)
+    today_start = timezone.make_aware(datetime.combine(today, datetime.min.time()))
+    today_end = today_start + timedelta(days=1)
+
+    today_payments = (
+        Payment.objects.filter(appointment__clinic=clinic, appointment__date=today)
+        if clinic
+        else Payment.objects.none()
+    )
+    gross_collected = today_payments.aggregate(total=Sum("amount"))["total"] or 0
+
+    today_refunds = (
+        Payment.objects.filter(
+            appointment__clinic=clinic,
+            refunded_at__gte=today_start,
+            refunded_at__lt=today_end,
+        )
+        if clinic
+        else Payment.objects.none()
+    )
+    refunded_today_total = today_refunds.aggregate(total=Sum("refunded_amount"))["total"] or 0
+    net_collected = gross_collected - refunded_today_total
 
     waiting_count = sum(
         1 for x in active_items if x["appt"].status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN)
@@ -444,7 +475,8 @@ def reception_queue_view(request):
                 "waiting": waiting_count,
                 "completed": completed_count,
                 "cancelled": cancelled_count,
-                "collected": collected_total,
+                "collected": net_collected,
+                "refunded_today": refunded_today_total,
             },
         },
     )
@@ -659,7 +691,7 @@ def visit_notes_view(request, pk):
     )
 
 
-# ---------------- STAGE 4: REPORTS, PAYMENTS, RECEIPTS & FEEDBACK ---------------- #
+# ---------------- STAGE 4: REPORTS, PAYMENTS, REFUNDS, RECEIPTS & FEEDBACK ---------------- #
 
 @receptionist_required
 def upload_report_view(request, pk):
@@ -773,6 +805,14 @@ def download_report_view(request, token):
 def record_payment_view(request, pk):
     clinic = Clinic.objects.filter(is_active=True).first()
     appt = get_object_or_404(Appointment, pk=pk)
+
+    if clinic and appt.clinic_id != clinic.pk:
+        return HttpResponseForbidden("This appointment does not belong to your clinic.")
+
+    if appt.status in (Appointment.STATUS_CANCELLED, Appointment.STATUS_NO_SHOW):
+        messages.error(request, "Cannot record a new payment for a cancelled or no-show appointment.")
+        return redirect("clinics:reception_queue")
+
     existing = getattr(appt, "payment", None)
     if existing:
         return redirect("clinics:receipt", pk=existing.pk)
@@ -801,6 +841,54 @@ def record_payment_view(request, pk):
         return redirect("clinics:receipt", pk=payment.pk)
 
     return render(request, "clinics/record_payment.html", {"clinic": clinic, "appt": appt})
+
+
+@receptionist_required
+def mark_refunded_view(request, pk):
+    if request.method != "POST":
+        return HttpResponseForbidden("POST required.")
+
+    clinic = Clinic.objects.filter(is_active=True).first()
+    payment = get_object_or_404(Payment.objects.select_related("appointment"), pk=pk)
+    appt = payment.appointment
+
+    if clinic and appt.clinic_id != clinic.pk:
+        return HttpResponseForbidden("This payment does not belong to your clinic.")
+
+    if appt.status not in (Appointment.STATUS_CANCELLED, Appointment.STATUS_NO_SHOW):
+        messages.error(request, "Refunds are only allowed for cancelled or no-show appointments.")
+        return redirect("clinics:reception_queue")
+
+    refund_mode = request.POST.get("refund_mode", "cash")
+    if refund_mode not in ("cash", "upi"):
+        refund_mode = "cash"
+    refund_ref = request.POST.get("refund_reference", "").strip() if refund_mode == "upi" else ""
+
+    updated = Payment.objects.filter(pk=payment.pk, refunded_at__isnull=True).update(
+        refunded_at=timezone.now(),
+        refunded_amount=payment.amount,
+        refund_mode=refund_mode,
+        refund_reference=refund_ref,
+        refunded_by=request.user,
+    )
+
+    if updated == 1:
+        ref_note = f" | ref={refund_ref}" if refund_ref else ""
+        _log_action(
+            request,
+            "payment_refunded",
+            "Payment",
+            payment.pk,
+            f"{payment.receipt_number} | ₹{payment.amount} | {refund_mode}{ref_note}",
+        )
+        messages.success(
+            request,
+            f"Refund recorded for Token #{appt.token_number} (₹{payment.amount} via {refund_mode.upper()}).",
+        )
+    else:
+        messages.info(request, f"Payment {payment.receipt_number} was already refunded.")
+
+    return redirect("clinics:reception_queue")
 
 
 @login_required
@@ -846,6 +934,8 @@ def feedback_view(request, pk):
 def admin_dashboard_view(request):
     clinic = Clinic.objects.filter(is_active=True).first()
     today = timezone.localdate()
+    today_start = timezone.make_aware(datetime.combine(today, datetime.min.time()))
+    today_end = today_start + timedelta(days=1)
 
     today_appts = Appointment.objects.filter(clinic=clinic, date=today) if clinic else Appointment.objects.none()
     stats = {
@@ -858,9 +948,26 @@ def admin_dashboard_view(request):
     }
 
     today_payments = Payment.objects.filter(appointment__clinic=clinic, appointment__date=today) if clinic else Payment.objects.none()
-    revenue_total = today_payments.aggregate(total=Sum("amount"))["total"] or 0
+    gross_total = today_payments.aggregate(total=Sum("amount"))["total"] or 0
     revenue_cash = today_payments.filter(mode="cash").aggregate(total=Sum("amount"))["total"] or 0
     revenue_upi = today_payments.filter(mode="upi").aggregate(total=Sum("amount"))["total"] or 0
+
+    today_refunds = (
+        Payment.objects.filter(
+            appointment__clinic=clinic,
+            refunded_at__gte=today_start,
+            refunded_at__lt=today_end,
+        )
+        if clinic
+        else Payment.objects.none()
+    )
+    refunded_total = today_refunds.aggregate(total=Sum("refunded_amount"))["total"] or 0
+    refunded_cash = today_refunds.filter(refund_mode="cash").aggregate(total=Sum("refunded_amount"))["total"] or 0
+    refunded_upi = today_refunds.filter(refund_mode="upi").aggregate(total=Sum("refunded_amount"))["total"] or 0
+
+    revenue_total = gross_total - refunded_total
+    revenue_cash -= refunded_cash
+    revenue_upi -= refunded_upi
 
     avg_rating = Feedback.objects.filter(appointment__clinic=clinic).aggregate(avg=Avg("rating"))["avg"]
 
@@ -883,6 +990,7 @@ def admin_dashboard_view(request):
             "revenue_total": revenue_total,
             "revenue_cash": revenue_cash,
             "revenue_upi": revenue_upi,
+            "refunded_total": refunded_total,
             "avg_rating": round(avg_rating, 1) if avg_rating else "N/A",
             "seven_days": seven_days,
             "recent_logs": recent_logs,
@@ -897,7 +1005,7 @@ def export_csv_view(request):
     response["Content-Disposition"] = f'attachment; filename="city_clinic_report_{timezone.localdate()}.csv"'
 
     writer = csv.writer(response)
-    writer.writerow(["Date", "Token", "Patient", "Age", "Gender", "Doctor", "Status", "Priority", "Walk-In", "Amount (INR)", "Mode", "Receipt No"])
+    writer.writerow(["Date", "Token", "Patient", "Age", "Gender", "Doctor", "Status", "Priority", "Walk-In", "Amount (INR)", "Mode", "Receipt No", "Refunded Amount", "Refund Mode", "Refund Ref", "Refunded At"])
 
     appts = (
         Appointment.objects.filter(clinic=clinic)
@@ -919,6 +1027,10 @@ def export_csv_view(request):
             pay.amount if pay else "",
             pay.get_mode_display() if pay else "",
             pay.receipt_number if pay else "",
+            pay.refunded_amount if (pay and pay.refunded_at) else "",
+            pay.get_refund_mode_display() if (pay and pay.refunded_at) else "",
+            pay.refund_reference if (pay and pay.refunded_at) else "",
+            pay.refunded_at.isoformat() if (pay and pay.refunded_at) else "",
         ])
 
     return response
