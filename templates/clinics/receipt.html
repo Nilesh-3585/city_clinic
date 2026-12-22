@@ -89,11 +89,15 @@
       margin-top: 16px;
     }
     @media print {
+      @page {
+        margin: 0;
+      }
       header, .msg, .receipt-actions {
         display: none !important;
       }
       body {
         background: #ffffff !important;
+        padding: 16mm !important;
       }
       .container {
         max-width: 100% !important;
