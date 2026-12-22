@@ -72,12 +72,12 @@
     header {
       background: var(--surface);
       border-bottom: 1px solid var(--border);
-      padding: 12px 16px;
+      padding: 12px 24px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 12px;
       position: sticky;
       top: 0;
       z-index: 10;
@@ -93,14 +93,14 @@
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 8px;
+      gap: 10px;
     }
     nav a {
       font-size: 0.9rem;
       color: var(--text-muted);
       text-decoration: none;
       font-weight: 600;
-      padding: 4px 8px;
+      padding: 6px 10px;
       border-radius: 6px;
     }
     nav a:hover {
@@ -128,7 +128,7 @@
     }
     .lang-select { width: auto; }
 
-    .container { max-width: 780px; margin: 0 auto; padding: 18px 16px; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 18px 20px; }
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -257,8 +257,10 @@
         <span class="user-chip">
           {% if user.role == "patient" and user.phone %}{{ user.phone }}{% else %}{{ user.username }}{% endif %}
         </span>
-        <a href="{% url 'clinics:book_token' %}" data-i18n="book">Book</a>
-        <a href="{% url 'clinics:my_tokens' %}" data-i18n="my_tokens">My Tokens</a>
+        {% if user.role == "patient" and not user.is_superuser %}
+          <a href="{% url 'clinics:book_token' %}" data-i18n="book">Book</a>
+          <a href="{% url 'clinics:my_tokens' %}" data-i18n="my_tokens">My Tokens</a>
+        {% endif %}
         {% if user.is_superuser or user.role == "admin" %}
           <a href="{% url 'clinics:admin_dashboard' %}" data-i18n="admin">Admin</a>
         {% endif %}
