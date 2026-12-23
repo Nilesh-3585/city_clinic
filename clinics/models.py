@@ -137,6 +137,10 @@ class FamilyMember(models.Model):
     relation = models.CharField(max_length=50, default="Self")
     created_at = models.DateTimeField(auto_now_add=True)
 
+    class Meta:
+        verbose_name = "Patient profile"
+        verbose_name_plural = "Patient profiles"
+
     def __str__(self):
         return f"{self.name} ({self.age}y, {self.relation})"
 
