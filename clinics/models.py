@@ -53,15 +53,86 @@ class DoctorSchedule(models.Model):
     ]
     doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name="schedules")
     day_of_week = models.PositiveSmallIntegerField(choices=DAYS)
+    name = models.CharField(max_length=80, blank=True, default="Session")
     start_time = models.TimeField()
     end_time = models.TimeField()
+    max_tokens = models.PositiveIntegerField(default=30)
+    avg_minutes_per_patient = models.PositiveSmallIntegerField(default=10)
+    is_active = models.BooleanField(default=True)
     is_holiday = models.BooleanField(default=False)
 
     class Meta:
-        unique_together = ("doctor", "day_of_week")
+        ordering = ["doctor", "day_of_week", "start_time"]
+        indexes = [
+            models.Index(fields=["doctor", "day_of_week", "is_active"]),
+        ]
+
+    @property
+    def is_overnight(self):
+        return self.end_time < self.start_time
+
+    def session_key(self):
+        return f"sched_{self.pk}"
 
     def __str__(self):
-        return f"{self.doctor.name} - {self.get_day_of_week_display()} ({self.start_time}-{self.end_time})"
+        label = self.name or "Session"
+        overnight = " (+1 day)" if self.is_overnight else ""
+        status = "" if (self.is_active and not self.is_holiday) else " [Inactive]"
+        return (
+            f"{self.doctor.name} - {self.get_day_of_week_display()} - "
+            f"{label} ({self.start_time.strftime('%H:%M')}-{self.end_time.strftime('%H:%M')}{overnight}){status}"
+        )
+
+
+class ScheduleOverride(models.Model):
+    TYPE_CANCEL = "cancel"
+    TYPE_MODIFY = "modify"
+    TYPE_EXTRA = "extra"
+    OVERRIDE_TYPES = [
+        (TYPE_CANCEL, "Cancel Session"),
+        (TYPE_MODIFY, "Modify Timing / Limits"),
+        (TYPE_EXTRA, "Add Extra Session"),
+    ]
+
+    clinic = models.ForeignKey(Clinic, on_delete=models.CASCADE, related_name="schedule_overrides")
+    doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name="schedule_overrides")
+    date = models.DateField()
+    base_schedule = models.ForeignKey(
+        DoctorSchedule,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="overrides",
+        help_text="Required for Cancel/Modify. Leave blank for Add Extra Session.",
+    )
+    override_type = models.CharField(max_length=10, choices=OVERRIDE_TYPES)
+    name = models.CharField(max_length=80, blank=True, default="")
+    start_time = models.TimeField(null=True, blank=True)
+    end_time = models.TimeField(null=True, blank=True)
+    max_tokens = models.PositiveIntegerField(null=True, blank=True)
+    avg_minutes_per_patient = models.PositiveSmallIntegerField(null=True, blank=True)
+    reason = models.CharField(max_length=255, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-date", "doctor", "start_time"]
+        indexes = [
+            models.Index(fields=["doctor", "date"]),
+        ]
+
+    @property
+    def is_overnight(self):
+        return bool(self.start_time and self.end_time and self.end_time < self.start_time)
+
+    def session_key(self):
+        if self.override_type == self.TYPE_EXTRA:
+            return f"ovr_{self.pk}"
+        if self.base_schedule_id:
+            return f"sched_{self.base_schedule_id}"
+        return f"ovr_{self.pk}"
+
+    def __str__(self):
+        return f"{self.doctor.name} | {self.date} | {self.get_override_type_display()} ({self.name or self.base_schedule_id})"
 
 
 class FamilyMember(models.Model):
@@ -80,17 +151,18 @@ class FamilyMember(models.Model):
 
 
 class TokenCounter(models.Model):
-    """Atomic counter per clinic + doctor + date to guarantee zero duplicate tokens."""
+    """Atomic counter per clinic + doctor + session_date + session_key to prevent duplicate tokens."""
     clinic = models.ForeignKey(Clinic, on_delete=models.CASCADE)
     doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE)
-    date = models.DateField()
+    session_date = models.DateField()
+    session_key = models.CharField(max_length=64, default="legacy")
     last_token = models.PositiveIntegerField(default=0)
 
     class Meta:
-        unique_together = ("clinic", "doctor", "date")
+        unique_together = ("clinic", "doctor", "session_date", "session_key")
 
     def __str__(self):
-        return f"{self.doctor.name} | {self.date} | #{self.last_token}"
+        return f"{self.doctor.name} | {self.session_date} | {self.session_key} | #{self.last_token}"
 
 
 class Appointment(models.Model):
@@ -129,7 +201,31 @@ class Appointment(models.Model):
     )
     family_member = models.ForeignKey(FamilyMember, on_delete=models.PROTECT, related_name="appointments")
 
+    # Legacy date field kept in sync with session_date for backwards compatibility
     date = models.DateField(default=timezone.localdate)
+    session_date = models.DateField(default=timezone.localdate)
+    session = models.ForeignKey(
+        DoctorSchedule,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="appointments",
+    )
+    session_override = models.ForeignKey(
+        ScheduleOverride,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="appointments",
+    )
+    session_key = models.CharField(max_length=64, default="legacy")
+
+    # Snapshot of session details at booking time (never rewritten by future schedule edits)
+    session_name = models.CharField(max_length=80, blank=True, default="")
+    session_start_time = models.TimeField(null=True, blank=True)
+    session_end_time = models.TimeField(null=True, blank=True)
+    session_avg_minutes = models.PositiveSmallIntegerField(null=True, blank=True)
+
     token_number = models.PositiveIntegerField()
     reason_for_visit = models.CharField(max_length=255, blank=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_BOOKED)
@@ -143,17 +239,18 @@ class Appointment(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["clinic", "doctor", "date", "token_number"],
-                name="unique_token_per_clinic_doctor_date",
+                fields=["clinic", "doctor", "session_date", "session_key", "token_number"],
+                name="unique_token_per_clinic_doctor_session_date",
             )
         ]
         indexes = [
+            models.Index(fields=["clinic", "doctor", "session_date", "session_key", "status"]),
             models.Index(fields=["clinic", "doctor", "date", "status"]),
-            models.Index(fields=["patient_account", "-date"]),
+            models.Index(fields=["patient_account", "-session_date"]),
         ]
 
     def __str__(self):
-        return f"Token #{self.token_number} - {self.family_member.name} ({self.date})"
+        return f"Token #{self.token_number} - {self.family_member.name} ({self.session_date} {self.session_name})"
 
 
 class Visit(models.Model):

@@ -8,48 +8,81 @@
 
   <div class="card">
     <h2 style="margin-top:0;">Book a Token</h2>
-    <form method="post" autocomplete="off">
-      {% csrf_token %}
-      <label for="doctor_id">Doctor</label>
-      <select id="doctor_id" name="doctor_id" required>
+    <form method="get" id="filter-form" style="margin-bottom:12px;">
+      <label for="doctor_id_filter">Doctor <span style="color:#ef4444;">*</span></label>
+      <select id="doctor_id_filter" name="doctor_id" onchange="this.form.submit()" required>
         {% for doc in doctors %}
-          <option value="{{ doc.pk }}">{{ doc.name }} (₹{{ doc.consultation_fee }})</option>
+          <option value="{{ doc.pk }}" {% if selected_doctor and doc.pk == selected_doctor.pk %}selected{% endif %}>
+            {{ doc.name }} (₹{{ doc.consultation_fee }})
+          </option>
         {% endfor %}
       </select>
 
-      <label for="date">Date</label>
-      <input id="date" name="date" type="date" value="{{ today }}" min="{{ today }}" max="{{ max_date }}" required />
-
-      <label for="family_member_id">Patient</label>
-      <select id="family_member_id" name="family_member_id" onchange="toggleNew(this.value)" required>
-        <option value="" selected disabled>-- Select Patient --</option>
-        {% for member in family_members %}
-          <option value="{{ member.pk }}">{{ member.name }} ({{ member.age }} yrs, {{ member.relation }})</option>
-        {% endfor %}
-        <option value="new">+ Add New Patient</option>
-      </select>
-
-      <div id="new-member-fields" style="display:none;">
-        <label for="new_member_name">Patient Name</label>
-        <input id="new_member_name" name="new_member_name" type="text" placeholder="e.g. Rajesh Patel" />
-        <label for="new_member_age">Age</label>
-        <input id="new_member_age" name="new_member_age" type="number" min="0" max="120" placeholder="e.g. 34" />
-        <label for="new_member_gender">Gender</label>
-        <select id="new_member_gender" name="new_member_gender">
-          <option value="M">Male</option>
-          <option value="F">Female</option>
-          <option value="O">Other</option>
-        </select>
-      </div>
-
-      <label for="reason">Reason for Visit (optional)</label>
-      <input id="reason" name="reason" type="text" placeholder="e.g. Fever, Follow-up" />
-
-      <div style="margin-top:16px;">
-        <button class="btn" type="submit">Confirm Token</button>
-      </div>
+      <label for="date_filter">Date <span style="color:#ef4444;">*</span></label>
+      <input
+        id="date_filter"
+        name="date"
+        type="date"
+        value="{{ selected_date }}"
+        min="{{ today }}"
+        max="{{ max_date }}"
+        onchange="this.form.submit()"
+        required
+      />
     </form>
+
+    {% if not available_sessions %}
+      <div class="card" style="background:var(--surface-elevated); border:1px solid var(--border); text-align:center;">
+        <strong>Doctor not available on this date.</strong>
+        <p style="color:var(--text-muted); margin-bottom:0;">Please choose another date or doctor.</p>
+      </div>
+    {% else %}
+      <form method="post" autocomplete="off">
+        {% csrf_token %}
+        <input type="hidden" name="doctor_id" value="{{ selected_doctor.pk }}" />
+        <input type="hidden" name="date" value="{{ selected_date }}" />
+
+        <label for="session_key">Available Session <span style="color:#ef4444;">*</span></label>
+        <select id="session_key" name="session_key" required>
+          {% for s in available_sessions %}
+            <option value="{{ s.session_key }}">
+              {{ s.name }} ({{ s.start_time|time:"h:i A" }} - {{ s.end_time|time:"h:i A" }}{% if s.is_overnight %} +1 day{% endif %}) — {{ s.remaining }} left
+            </option>
+          {% endfor %}
+        </select>
+
+        <label for="family_member_id">Patient <span style="color:#ef4444;">*</span></label>
+        <select id="family_member_id" name="family_member_id" onchange="toggleNew(this.value)" required>
+          <option value="" selected disabled>-- Select Patient --</option>
+          {% for member in family_members %}
+            <option value="{{ member.pk }}">{{ member.name }} ({{ member.age }} yrs, {{ member.relation }})</option>
+          {% endfor %}
+          <option value="new">+ Add New Patient</option>
+        </select>
+
+        <div id="new-member-fields" style="display:none;">
+          <label for="new_member_name">Patient Name <span style="color:#ef4444;">*</span></label>
+          <input id="new_member_name" name="new_member_name" type="text" placeholder="e.g. Rajesh Patel" />
+          <label for="new_member_age">Age <span style="color:#ef4444;">*</span></label>
+          <input id="new_member_age" name="new_member_age" type="number" min="0" max="120" placeholder="e.g. 34" />
+          <label for="new_member_gender">Gender <span style="color:#ef4444;">*</span></label>
+          <select id="new_member_gender" name="new_member_gender">
+            <option value="M">Male</option>
+            <option value="F">Female</option>
+            <option value="O">Other</option>
+          </select>
+        </div>
+
+        <label for="reason">Reason for Visit (optional)</label>
+        <input id="reason" name="reason" type="text" placeholder="e.g. Fever, Follow-up" />
+
+        <div style="margin-top:16px;">
+          <button class="btn" type="submit">Confirm Token</button>
+        </div>
+      </form>
+    {% endif %}
   </div>
+
   <script>
     function toggleNew(val) {
       document.getElementById("new-member-fields").style.display = (val === "new") ? "block" : "none";

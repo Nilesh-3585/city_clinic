@@ -8,7 +8,7 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core import signing
 from django.core.files.storage import FileSystemStorage
-from django.db.models import Avg, Case, Count, IntegerField, Sum, Value, When
+from django.db.models import Avg, Sum
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -26,18 +26,16 @@ from .models import (
     Report,
     Visit,
 )
-from .services import create_appointment_atomic
+from .services import (
+    ACTIVE_STATUSES,
+    create_appointment_atomic,
+    get_bookable_sessions_for_date,
+    resolve_sessions_for_date,
+)
 
 ALLOWED_REPORT_EXTS = {".pdf", ".jpg", ".jpeg", ".png"}
 MAX_REPORT_BYTES = 5 * 1024 * 1024  # 5 MB
 REPORT_LINK_MAX_AGE = 300  # 5 minutes
-
-ACTIVE_STATUSES = (
-    Appointment.STATUS_BOOKED,
-    Appointment.STATUS_CHECKED_IN,
-    Appointment.STATUS_CALLED,
-    Appointment.STATUS_SKIPPED,
-)
 
 admin_required = staff_required([User.ROLE_ADMIN])
 
@@ -53,15 +51,68 @@ def _log_action(request, action: str, target_model: str, target_id, details: str
     )
 
 
-def _priority_ordered_qs(qs):
-    return qs.annotate(
-        priority_rank=Case(
-            When(priority=Appointment.PRIORITY_EMERGENCY, then=Value(1)),
-            When(priority=Appointment.PRIORITY_SENIOR, then=Value(2)),
-            default=Value(3),
-            output_field=IntegerField(),
+def _queue_sort_key(appt):
+    """One shared queue order: priority -> checked-in -> token number."""
+    priority_rank = {
+        Appointment.PRIORITY_EMERGENCY: 0,
+        Appointment.PRIORITY_SENIOR: 1,
+        Appointment.PRIORITY_NORMAL: 2,
+    }.get(appt.priority, 9)
+    checked_in_rank = 0 if appt.status == Appointment.STATUS_CHECKED_IN else 1
+    return (priority_rank, checked_in_rank, appt.token_number)
+
+
+def _get_active_session_tabs(clinic, doctor, ref_date=None):
+    """
+    Build session tabs from saved schedules/overrides.
+    Includes yesterday's overnight sessions if still running or holding waiting patients.
+    Auto-selects the running session, otherwise the next upcoming one.
+    """
+    today = ref_date or timezone.localdate()
+    yesterday = today - timedelta(days=1)
+
+    tabs = []
+    for s in resolve_sessions_for_date(clinic, doctor, yesterday, include_cancelled=False):
+        if s["is_overnight"] and (s["is_running"] or s["waiting_count"] > 0):
+            s["label_date"] = yesterday
+            tabs.append(s)
+
+    for s in resolve_sessions_for_date(clinic, doctor, today, include_cancelled=False):
+        if (not s["is_ended"]) or s["waiting_count"] > 0:
+            s["label_date"] = today
+            tabs.append(s)
+
+    default_tab = next((t for t in tabs if t["is_running"]), None)
+    if not default_tab:
+        default_tab = next((t for t in tabs if not t["is_ended"]), None)
+    if not default_tab and tabs:
+        default_tab = tabs[0]
+
+    return tabs, default_tab
+
+
+def _estimate_wait_and_time(appt, waiting_ahead: int, in_cabin_ahead: bool):
+    """
+    Calculate approximate wait minutes and estimated visit time using the
+    appointment's saved session_avg_minutes snapshot.
+    Before the session starts, estimate from session_start_time.
+    """
+    now = timezone.localtime()
+    avg_min = appt.session_avg_minutes or appt.doctor.avg_minutes_per_patient or 10
+    wait_count = waiting_ahead + (1 if in_cabin_ahead else 0)
+    est_wait = wait_count * avg_min
+
+    base_dt = now
+    if appt.session_start_time:
+        tz = timezone.get_current_timezone()
+        start_dt = timezone.make_aware(
+            datetime.combine(appt.session_date, appt.session_start_time), tz
         )
-    ).order_by("priority_rank", "token_number")
+        if now < start_dt:
+            base_dt = start_dt
+
+    est_visit_time = base_dt + timedelta(minutes=est_wait)
+    return est_wait, est_visit_time
 
 
 def _whatsapp_url(phone: str, message: str) -> str:
@@ -82,27 +133,6 @@ def _build_report_links(appt, user_pk):
     return links
 
 
-def _find_duplicate_active_token(clinic, doctor, patient_account, member_name: str, appt_date, exclude_pk=None):
-    """Return an existing active token for the same person, doctor, and date (case-insensitive name)."""
-    target_name = (member_name or "").strip().lower()
-    qs = (
-        Appointment.objects.filter(
-            clinic=clinic,
-            doctor=doctor,
-            patient_account=patient_account,
-            date=appt_date,
-            status__in=ACTIVE_STATUSES,
-        )
-        .select_related("family_member")
-    )
-    if exclude_pk is not None:
-        qs = qs.exclude(pk=exclude_pk)
-    for appt in qs:
-        if (appt.family_member.name or "").strip().lower() == target_name:
-            return appt
-    return None
-
-
 def home_view(request):
     clinic = Clinic.objects.filter(is_active=True).first()
     doctors = Doctor.objects.filter(clinic=clinic, is_active=True) if clinic else []
@@ -112,58 +142,59 @@ def home_view(request):
 @login_required
 def book_token_view(request):
     clinic = Clinic.objects.filter(is_active=True).first()
-    doctors = Doctor.objects.filter(clinic=clinic, is_active=True) if clinic else []
+    doctors = list(Doctor.objects.filter(clinic=clinic, is_active=True)) if clinic else []
     family_members = FamilyMember.objects.filter(owner=request.user).order_by("created_at")
     today = timezone.localdate()
     max_date = today + timedelta(days=14)
 
+    # Resolve selected doctor and date for GET/POST
+    req_doctor_id = request.POST.get("doctor_id") or request.GET.get("doctor_id")
+    selected_doctor = (
+        next((d for d in doctors if str(d.pk) == str(req_doctor_id)), None)
+        if req_doctor_id
+        else (doctors[0] if doctors else None)
+    )
+
+    req_date_str = request.POST.get("date") or request.GET.get("date") or today.isoformat()
+    try:
+        selected_date = date.fromisoformat(req_date_str)
+    except ValueError:
+        selected_date = today
+
+    if selected_date < today or selected_date > max_date:
+        selected_date = today
+
+    available_sessions = (
+        get_bookable_sessions_for_date(clinic, selected_doctor, selected_date)
+        if (clinic and selected_doctor and not selected_doctor.on_leave)
+        else []
+    )
+
     if request.method == "POST":
-        doctor_id = request.POST.get("doctor_id")
         family_id = request.POST.get("family_member_id")
         new_name = request.POST.get("new_member_name", "").strip()
         new_age = request.POST.get("new_member_age", "").strip()
         new_gender = request.POST.get("new_member_gender", "M")
-        date_str = request.POST.get("date", today.isoformat())
+        session_key = request.POST.get("session_key", "").strip()
         reason = request.POST.get("reason", "").strip()
 
-        doctor = get_object_or_404(Doctor, pk=doctor_id, clinic=clinic, is_active=True)
-
-        if doctor.on_leave:
-            messages.error(request, f"{doctor.name} is currently on leave.")
+        if not selected_doctor:
+            messages.error(request, "Please select a valid doctor.")
             return redirect("clinics:book_token")
 
-        try:
-            appt_date = date.fromisoformat(date_str)
-        except ValueError:
-            messages.error(request, "Invalid date selected.")
-            return redirect("clinics:book_token")
+        if selected_doctor.on_leave:
+            messages.error(request, f"{selected_doctor.name} is currently on leave.")
+            return redirect(f"{reverse('clinics:book_token')}?doctor_id={selected_doctor.pk}&date={selected_date.isoformat()}")
 
-        if appt_date < today or appt_date > max_date:
-            messages.error(request, "Please choose today or a date within the next 14 days.")
-            return redirect("clinics:book_token")
+        session_info = next((s for s in available_sessions if s["session_key"] == session_key), None)
+        if not session_info:
+            messages.error(request, "Selected session is no longer available. Please choose another session.")
+            return redirect(f"{reverse('clinics:book_token')}?doctor_id={selected_doctor.pk}&date={selected_date.isoformat()}")
 
         if family_id == "new" or not family_id:
             if not new_name or not new_age.isdigit():
                 messages.error(request, "Please enter patient name and valid age.")
-                return redirect("clinics:book_token")
-
-            # Check duplicate before creating a new FamilyMember record
-            existing_dup = _find_duplicate_active_token(
-                clinic=clinic,
-                doctor=doctor,
-                patient_account=request.user,
-                member_name=new_name,
-                appt_date=appt_date,
-            )
-            if existing_dup:
-                messages.error(
-                    request,
-                    f"An active token (#{existing_dup.token_number}) already exists for "
-                    f"{existing_dup.family_member.name} with {doctor.name} on "
-                    f"{appt_date.strftime('%b %d, %Y')}. You can view or reschedule it in My Tokens.",
-                )
-                return redirect("clinics:my_tokens")
-
+                return redirect(f"{reverse('clinics:book_token')}?doctor_id={selected_doctor.pk}&date={selected_date.isoformat()}")
             member = FamilyMember.objects.create(
                 owner=request.user,
                 name=new_name.title(),
@@ -173,34 +204,21 @@ def book_token_view(request):
             )
         else:
             member = get_object_or_404(FamilyMember, pk=family_id, owner=request.user)
-            existing_dup = _find_duplicate_active_token(
-                clinic=clinic,
-                doctor=doctor,
-                patient_account=request.user,
-                member_name=member.name,
-                appt_date=appt_date,
-            )
-            if existing_dup:
-                messages.error(
-                    request,
-                    f"An active token (#{existing_dup.token_number}) already exists for "
-                    f"{member.name} with {doctor.name} on "
-                    f"{appt_date.strftime('%b %d, %Y')}. You can view or reschedule it in My Tokens.",
-                )
-                return redirect("clinics:my_tokens")
 
         try:
             appt = create_appointment_atomic(
                 clinic=clinic,
-                doctor=doctor,
+                doctor=selected_doctor,
                 patient_account=request.user,
                 family_member=member,
-                appt_date=appt_date,
+                appt_date=selected_date,
+                session_info=session_info,
                 reason_for_visit=reason,
             )
             messages.success(
                 request,
-                f"Booked! Token #{appt.token_number} for {member.name} with {doctor.name} on {appt_date.strftime('%b %d, %Y')}.",
+                f"Booked! Token #{appt.token_number} for {member.name} with {selected_doctor.name} "
+                f"({appt.session_name}) on {selected_date.strftime('%b %d, %Y')}.",
             )
             return redirect("clinics:my_tokens")
         except (ValueError, RuntimeError) as exc:
@@ -212,6 +230,9 @@ def book_token_view(request):
         {
             "clinic": clinic,
             "doctors": doctors,
+            "selected_doctor": selected_doctor,
+            "selected_date": selected_date.isoformat(),
+            "available_sessions": available_sessions,
             "family_members": family_members,
             "today": today.isoformat(),
             "max_date": max_date.isoformat(),
@@ -230,37 +251,36 @@ def my_tokens_view(request):
         Appointment.objects.filter(patient_account=request.user)
         .select_related("doctor", "family_member", "payment")
         .prefetch_related("reports")
-        .order_by("-date", "-token_number")
+        .order_by("-session_date", "-token_number")
     )
-
-    PRIORITY_ORDER = {
-        Appointment.PRIORITY_EMERGENCY: 0,
-        Appointment.PRIORITY_SENIOR: 1,
-        Appointment.PRIORITY_NORMAL: 2,
-    }
 
     has_active_today = False
     active_items = []
     history_items = []
 
     for appt in appointments:
-        is_today = appt.date == today
-        is_future = appt.date > today
-        is_active = (is_today or is_future) and appt.status in ACTIVE_STATUSES
+        is_today = appt.session_date == today
+        is_future = appt.session_date > today
+        is_overnight_active = (
+            appt.session_date == (today - timedelta(days=1))
+            and appt.status in ACTIVE_STATUSES
+        )
+        is_active = (is_today or is_future or is_overnight_active) and appt.status in ACTIVE_STATUSES
+
         current_token = None
         people_ahead = None
         est_wait = None
         est_visit_time = None
         in_cabin_ahead = False
 
-        if is_today and appt.status in ACTIVE_STATUSES:
-            has_active_today = True
-
+        if is_active:
+            has_active_today = has_active_today or is_today or is_overnight_active
             current_called = (
                 Appointment.objects.filter(
                     clinic=appt.clinic,
                     doctor=appt.doctor,
-                    date=today,
+                    session_date=appt.session_date,
+                    session_key=appt.session_key,
                     status=Appointment.STATUS_CALLED,
                 )
                 .order_by("token_number")
@@ -269,35 +289,30 @@ def my_tokens_view(request):
             current_token = current_called.token_number if current_called else None
 
             if appt.status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN):
-                waiting_qs = list(
+                waiting_list = list(
                     Appointment.objects.filter(
                         clinic=appt.clinic,
                         doctor=appt.doctor,
-                        date=today,
+                        session_date=appt.session_date,
+                        session_key=appt.session_key,
                         status__in=[Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN],
-                    ).only("pk", "priority", "token_number")
+                    ).only("pk", "priority", "status", "token_number")
                 )
-                waiting_qs.sort(
-                    key=lambda a: (
-                        PRIORITY_ORDER.get(a.priority, 9),
-                        a.token_number,
-                    )
-                )
+                waiting_list.sort(key=_queue_sort_key)
+
                 waiting_ahead = 0
-                for a in waiting_qs:
+                for a in waiting_list:
                     if a.pk == appt.pk:
                         break
                     waiting_ahead += 1
 
                 people_ahead = waiting_ahead
                 in_cabin_ahead = current_called is not None
-                wait_count = waiting_ahead + (1 if in_cabin_ahead else 0)
-                est_wait = wait_count * appt.doctor.avg_minutes_per_patient
-                est_visit_time = now_local + timedelta(minutes=est_wait)
+                est_wait, est_visit_time = _estimate_wait_and_time(appt, waiting_ahead, in_cabin_ahead)
 
         item = {
             "appt": appt,
-            "is_today": is_today,
+            "is_today": is_today or is_overnight_active,
             "is_future": is_future,
             "current_token": current_token,
             "people_ahead": people_ahead,
@@ -380,6 +395,7 @@ def reschedule_token_view(request, pk):
 
     if request.method == "POST":
         new_date_str = request.POST.get("date", "")
+        session_key = request.POST.get("session_key", "").strip()
         try:
             new_date = date.fromisoformat(new_date_str)
         except ValueError:
@@ -390,22 +406,11 @@ def reschedule_token_view(request, pk):
             messages.error(request, "Please select today or a date within 14 days.")
             return redirect("clinics:reschedule", pk=pk)
 
-        existing_dup = _find_duplicate_active_token(
-            clinic=old_appt.clinic,
-            doctor=old_appt.doctor,
-            patient_account=request.user,
-            member_name=old_appt.family_member.name,
-            appt_date=new_date,
-            exclude_pk=old_appt.pk,
-        )
-        if existing_dup:
-            messages.error(
-                request,
-                f"An active token (#{existing_dup.token_number}) already exists for "
-                f"{old_appt.family_member.name} with {old_appt.doctor.name} on "
-                f"{new_date.strftime('%b %d, %Y')}.",
-            )
-            return redirect("clinics:my_tokens")
+        available = get_bookable_sessions_for_date(old_appt.clinic, old_appt.doctor, new_date)
+        session_info = next((s for s in available if s["session_key"] == session_key), None) if session_key else (available[0] if available else None)
+        if not session_info:
+            messages.error(request, "Doctor not available on this date.")
+            return redirect("clinics:reschedule", pk=pk)
 
         try:
             new_appt = create_appointment_atomic(
@@ -414,13 +419,14 @@ def reschedule_token_view(request, pk):
                 patient_account=request.user,
                 family_member=old_appt.family_member,
                 appt_date=new_date,
+                session_info=session_info,
                 reason_for_visit=old_appt.reason_for_visit,
             )
             old_appt.status = Appointment.STATUS_CANCELLED
             old_appt.save(update_fields=["status"])
             messages.success(
                 request,
-                f"Rescheduled! New Token #{new_appt.token_number} on {new_date.strftime('%b %d, %Y')}.",
+                f"Rescheduled! New Token #{new_appt.token_number} ({new_appt.session_name}) on {new_date.strftime('%b %d, %Y')}.",
             )
             return redirect("clinics:my_tokens")
         except (ValueError, RuntimeError) as exc:
@@ -438,56 +444,67 @@ def reschedule_token_view(request, pk):
     )
 
 
-# ---------------- STAGE 3: RECEPTIONIST & DOCTOR QUEUE ---------------- #
+# ---------------- RECEPTIONIST & DOCTOR QUEUE (SESSION-AWARE) ---------------- #
 
 @receptionist_required
 def reception_queue_view(request):
     clinic = Clinic.objects.filter(is_active=True).first()
     today = timezone.localdate()
-    doctors = Doctor.objects.filter(clinic=clinic, is_active=True) if clinic else []
+    doctors = list(Doctor.objects.filter(clinic=clinic, is_active=True)) if clinic else []
     selected_doctor_id = request.GET.get("doctor")
     doctor = (
-        doctors.filter(pk=selected_doctor_id).first()
+        next((d for d in doctors if str(d.pk) == str(selected_doctor_id)), None)
         if selected_doctor_id
-        else doctors.first()
+        else (doctors[0] if doctors else None)
     )
 
+    tabs = []
+    selected_tab = None
     queue_items = []
     active_items = []
     done_items = []
     current_called = None
     next_waiting = None
 
-    STATUS_ORDER = {
-        Appointment.STATUS_CALLED: 0,
-        Appointment.STATUS_CHECKED_IN: 1,
-        Appointment.STATUS_BOOKED: 1,
-        Appointment.STATUS_SKIPPED: 2,
-    }
-    PRIORITY_ORDER = {
-        Appointment.PRIORITY_EMERGENCY: 0,
-        Appointment.PRIORITY_SENIOR: 1,
-        Appointment.PRIORITY_NORMAL: 2,
-    }
-    DONE_ORDER = {
-        Appointment.STATUS_COMPLETED: 0,
-        Appointment.STATUS_NO_SHOW: 1,
-        Appointment.STATUS_CANCELLED: 2,
-    }
-
     login_url = request.build_absolute_uri(reverse("accounts:patient_login"))
     if doctor:
-        all_today = (
-            Appointment.objects.filter(clinic=clinic, doctor=doctor, date=today)
-            .select_related("family_member", "patient_account", "payment", "visit")
-            .prefetch_related("reports")
-        )
-        current_called = all_today.filter(status=Appointment.STATUS_CALLED).order_by("token_number").first()
-        for appt in _priority_ordered_qs(all_today):
+        tabs, default_tab = _get_active_session_tabs(clinic, doctor, ref_date=today)
+        req_skey = request.GET.get("session_key")
+        req_sdate = request.GET.get("session_date")
+        if req_skey and req_sdate:
+            selected_tab = next(
+                (t for t in tabs if t["session_key"] == req_skey and t["session_date"].isoformat() == req_sdate),
+                default_tab,
+            )
+        else:
+            selected_tab = default_tab
+
+        if selected_tab:
+            all_qs = (
+                Appointment.objects.filter(
+                    clinic=clinic,
+                    doctor=doctor,
+                    session_date=selected_tab["session_date"],
+                    session_key=selected_tab["session_key"],
+                )
+                .select_related("family_member", "patient_account", "payment", "visit")
+                .prefetch_related("reports")
+            )
+        else:
+            all_qs = (
+                Appointment.objects.filter(clinic=clinic, doctor=doctor, session_date=today)
+                .select_related("family_member", "patient_account", "payment", "visit")
+                .prefetch_related("reports")
+            )
+
+        all_list = list(all_qs)
+        current_called = next((a for a in sorted(all_list, key=_queue_sort_key) if a.status == Appointment.STATUS_CALLED), None)
+
+        for appt in sorted(all_list, key=_queue_sort_key):
             phone = appt.patient_account.phone or ""
             wa_msg = (
                 f"Hello {appt.family_member.name}, your Token #{appt.token_number} at "
-                f"{clinic.name} with {doctor.name} is {appt.get_status_display()}. "
+                f"{clinic.name} with {doctor.name} ({appt.session_name}) is {appt.get_status_display()}. "
                 f"Track live queue here: {login_url}"
             )
             wa_link = _whatsapp_url(phone, wa_msg) if phone else ""
@@ -533,20 +550,6 @@ def reception_queue_view(request):
             else:
                 active_items.append(item)
 
-        active_items.sort(
-            key=lambda x: (
-                STATUS_ORDER.get(x["appt"].status, 9),
-                PRIORITY_ORDER.get(x["appt"].priority, 9),
-                x["appt"].token_number,
-            )
-        )
-        done_items.sort(
-            key=lambda x: (
-                DONE_ORDER.get(x["appt"].status, 9),
-                x["appt"].token_number,
-            )
-        )
-
         next_waiting = next(
             (
                 x["appt"]
@@ -560,7 +563,7 @@ def reception_queue_view(request):
     today_end = today_start + timedelta(days=1)
 
     today_payments = (
-        Payment.objects.filter(appointment__clinic=clinic, appointment__date=today)
+        Payment.objects.filter(appointment__clinic=clinic, appointment__session_date=today)
         if clinic
         else Payment.objects.none()
     )
@@ -581,9 +584,7 @@ def reception_queue_view(request):
     waiting_count = sum(
         1 for x in active_items if x["appt"].status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN)
     )
-    completed_count = sum(
-        1 for x in done_items if x["appt"].status == Appointment.STATUS_COMPLETED
-    )
+    completed_count = sum(1 for x in done_items if x["appt"].status == Appointment.STATUS_COMPLETED)
     cancelled_count = sum(
         1 for x in done_items if x["appt"].status in (Appointment.STATUS_CANCELLED, Appointment.STATUS_NO_SHOW)
     )
@@ -595,6 +596,8 @@ def reception_queue_view(request):
             "clinic": clinic,
             "doctors": doctors,
             "doctor": doctor,
+            "session_tabs": tabs,
+            "selected_tab": selected_tab,
             "today": today,
             "current_called": current_called,
             "next_waiting": next_waiting,
@@ -622,7 +625,8 @@ def queue_action_view(request, pk, action):
             Appointment.objects.filter(
                 clinic=appt.clinic,
                 doctor=appt.doctor,
-                date=appt.date,
+                session_date=appt.session_date,
+                session_key=appt.session_key,
                 status=Appointment.STATUS_CALLED,
             ).update(status=Appointment.STATUS_COMPLETED)
             appt.status = Appointment.STATUS_CALLED
@@ -644,7 +648,7 @@ def queue_action_view(request, pk, action):
             f"queue_{action}",
             "Appointment",
             appt.pk,
-            f"Token #{appt.token_number} -> {appt.status}",
+            f"Token #{appt.token_number} ({appt.session_name}) -> {appt.status}",
         )
         messages.success(request, f"Token #{appt.token_number} marked as {appt.get_status_display()}.")
 
@@ -657,11 +661,12 @@ def queue_action_view(request, pk, action):
 @receptionist_required
 def walkin_book_view(request):
     clinic = Clinic.objects.filter(is_active=True).first()
-    doctors = Doctor.objects.filter(clinic=clinic, is_active=True) if clinic else []
+    doctors = list(Doctor.objects.filter(clinic=clinic, is_active=True)) if clinic else []
     today = timezone.localdate()
 
     if request.method == "POST":
         doctor_id = request.POST.get("doctor_id")
+        session_key = request.POST.get("session_key", "").strip()
         name = request.POST.get("name", "").strip()
         age = request.POST.get("age", "").strip()
         gender = request.POST.get("gender", "M")
@@ -669,6 +674,7 @@ def walkin_book_view(request):
         reason = request.POST.get("reason", "").strip()
         priority = request.POST.get("priority", Appointment.PRIORITY_NORMAL)
         priority_reason = request.POST.get("priority_reason", "").strip()
+        overlimit_reason = request.POST.get("overlimit_reason", "").strip()
 
         doctor = get_object_or_404(Doctor, pk=doctor_id, clinic=clinic, is_active=True)
         if not name or not age.isdigit():
@@ -677,6 +683,16 @@ def walkin_book_view(request):
 
         if priority in (Appointment.PRIORITY_SENIOR, Appointment.PRIORITY_EMERGENCY) and not priority_reason:
             messages.error(request, "Please record a reason for Senior Citizen or Emergency priority.")
+            return redirect("clinics:walkin_book")
+
+        all_today_sessions = resolve_sessions_for_date(clinic, doctor, today, include_cancelled=False)
+        session_info = (
+            next((s for s in all_today_sessions if s["session_key"] == session_key), None)
+            if session_key
+            else (all_today_sessions[0] if all_today_sessions else None)
+        )
+        if not session_info:
+            messages.error(request, "Doctor not available on this date.")
             return redirect("clinics:walkin_book")
 
         digits = "".join(ch for ch in phone if ch.isdigit())
@@ -705,6 +721,7 @@ def walkin_book_view(request):
             relation="Walk-in",
         )
 
+        is_staff_override = request.user.role in (User.ROLE_RECEPTIONIST, User.ROLE_ADMIN) or request.user.is_superuser
         try:
             appt = create_appointment_atomic(
                 clinic=clinic,
@@ -712,10 +729,14 @@ def walkin_book_view(request):
                 patient_account=patient_user,
                 family_member=member,
                 appt_date=today,
+                session_info=session_info,
                 reason_for_visit=reason,
                 priority=priority,
                 priority_reason=priority_reason,
                 is_walkin=True,
+                allow_overlimit=is_staff_override and bool(overlimit_reason),
+                overlimit_reason=overlimit_reason,
+                actor=request.user,
             )
             appt.status = Appointment.STATUS_CHECKED_IN
             appt.save(update_fields=["status"])
@@ -724,17 +745,21 @@ def walkin_book_view(request):
                 "walkin_created",
                 "Appointment",
                 appt.pk,
-                f"Walk-in Token #{appt.token_number} ({priority}) for {member.name}",
+                f"Walk-in Token #{appt.token_number} ({priority}, {appt.session_name}) for {member.name}",
             )
             messages.success(request, f"Walk-in added! Token #{appt.token_number} for {member.name}.")
             return redirect("clinics:reception_queue")
         except (ValueError, RuntimeError) as exc:
             messages.error(request, str(exc))
 
+    sessions_by_doc = {
+        str(d.pk): resolve_sessions_for_date(clinic, d, today, include_cancelled=False)
+        for d in doctors
+    }
     return render(
         request,
         "clinics/walkin_book.html",
-        {"clinic": clinic, "doctors": doctors, "today": today},
+        {"clinic": clinic, "doctors": doctors, "today": today, "sessions_by_doc": sessions_by_doc},
     )
 
 
@@ -760,34 +785,61 @@ def doctor_queue_view(request):
         messages.success(request, "Doctor status updated for waiting patients.")
         return redirect("clinics:doctor_queue")
 
+    tabs = []
+    selected_tab = None
     queue = []
     if doctor:
-        qs = (
-            Appointment.objects.filter(clinic=clinic, doctor=doctor, date=today)
-            .exclude(status=Appointment.STATUS_CANCELLED)
-            .select_related("family_member")
-            .prefetch_related("reports")
-        )
-        queue = _priority_ordered_qs(qs)
+        tabs, default_tab = _get_active_session_tabs(clinic, doctor, ref_date=today)
+        req_skey = request.GET.get("session_key")
+        req_sdate = request.GET.get("session_date")
+        if req_skey and req_sdate:
+            selected_tab = next(
+                (t for t in tabs if t["session_key"] == req_skey and t["session_date"].isoformat() == req_sdate),
+                default_tab,
+            )
+        else:
+            selected_tab = default_tab
+
+        if selected_tab:
+            qs = (
+                Appointment.objects.filter(
+                    clinic=clinic,
+                    doctor=doctor,
+                    session_date=selected_tab["session_date"],
+                    session_key=selected_tab["session_key"],
+                )
+                .exclude(status=Appointment.STATUS_CANCELLED)
+                .select_related("family_member")
+                .prefetch_related("reports")
+            )
+        else:
+            qs = (
+                Appointment.objects.filter(clinic=clinic, doctor=doctor, session_date=today)
+                .exclude(status=Appointment.STATUS_CANCELLED)
+                .select_related("family_member")
+                .prefetch_related("reports")
+            )
+        queue = sorted(qs, key=_queue_sort_key)
 
     return render(
         request,
         "clinics/doctor_queue.html",
-        {"clinic": clinic, "doctor": doctor, "today": today, "queue": queue},
+        {
+            "clinic": clinic,
+            "doctor": doctor,
+            "session_tabs": tabs,
+            "selected_tab": selected_tab,
+            "today": today,
+            "queue": queue,
+        },
     )
 
 
 @doctor_required
 def visit_notes_view(request, pk):
     clinic = Clinic.objects.filter(is_active=True).first()
-    appt = get_object_or_404(
-        Appointment.objects.prefetch_related("reports"),
-        pk=pk,
-    )
-    visit, _ = Visit.objects.get_or_create(
-        appointment=appt,
-        defaults={"doctor": appt.doctor},
-    )
+    appt = get_object_or_404(Appointment.objects.prefetch_related("reports"), pk=pk)
+    visit, _ = Visit.objects.get_or_create(appointment=appt, defaults={"doctor": appt.doctor})
     history = (
         Visit.objects.filter(appointment__family_member=appt.family_member)
         .exclude(pk=visit.pk)
@@ -821,7 +873,7 @@ def visit_notes_view(request, pk):
     )
 
 
-# ---------------- STAGE 4: REPORTS, PAYMENTS, REFUNDS, RECEIPTS & FEEDBACK ---------------- #
+# ---------------- REPORTS, PAYMENTS, REFUNDS, RECEIPTS & FEEDBACK ---------------- #
 
 @receptionist_required
 def upload_report_view(request, pk):
@@ -839,12 +891,7 @@ def upload_report_view(request, pk):
             return render(
                 request,
                 "clinics/upload_report.html",
-                {
-                    "clinic": clinic,
-                    "appt": appt,
-                    "report_links": _build_report_links(appt, request.user.pk),
-                    "title_value": title_value,
-                },
+                {"clinic": clinic, "appt": appt, "report_links": _build_report_links(appt, request.user.pk), "title_value": title_value},
             )
 
         ext = os.path.splitext(uploaded.name)[1].lower()
@@ -853,12 +900,7 @@ def upload_report_view(request, pk):
             return render(
                 request,
                 "clinics/upload_report.html",
-                {
-                    "clinic": clinic,
-                    "appt": appt,
-                    "report_links": _build_report_links(appt, request.user.pk),
-                    "title_value": title_value,
-                },
+                {"clinic": clinic, "appt": appt, "report_links": _build_report_links(appt, request.user.pk), "title_value": title_value},
             )
 
         if uploaded.size > MAX_REPORT_BYTES:
@@ -866,12 +908,7 @@ def upload_report_view(request, pk):
             return render(
                 request,
                 "clinics/upload_report.html",
-                {
-                    "clinic": clinic,
-                    "appt": appt,
-                    "report_links": _build_report_links(appt, request.user.pk),
-                    "title_value": title_value,
-                },
+                {"clinic": clinic, "appt": appt, "report_links": _build_report_links(appt, request.user.pk), "title_value": title_value},
             )
 
         reports_dir = settings.MEDIA_ROOT / "reports"
@@ -895,12 +932,7 @@ def upload_report_view(request, pk):
     return render(
         request,
         "clinics/upload_report.html",
-        {
-            "clinic": clinic,
-            "appt": appt,
-            "report_links": _build_report_links(appt, request.user.pk),
-            "title_value": title_value,
-        },
+        {"clinic": clinic, "appt": appt, "report_links": _build_report_links(appt, request.user.pk), "title_value": title_value},
     )
 
 
@@ -916,9 +948,7 @@ def download_report_view(request, token):
     report = get_object_or_404(Report, pk=data.get("report_id"))
     appt = report.appointment
     is_staff = request.user.is_superuser or request.user.role in (
-        User.ROLE_RECEPTIONIST,
-        User.ROLE_DOCTOR,
-        User.ROLE_ADMIN,
+        User.ROLE_RECEPTIONIST, User.ROLE_DOCTOR, User.ROLE_ADMIN,
     )
     if not is_staff and appt.patient_account_id != request.user.pk:
         return HttpResponseForbidden("You do not have permission to view this report.")
@@ -1004,17 +1034,8 @@ def mark_refunded_view(request, pk):
 
     if updated == 1:
         ref_note = f" | ref={refund_ref}" if refund_ref else ""
-        _log_action(
-            request,
-            "payment_refunded",
-            "Payment",
-            payment.pk,
-            f"{payment.receipt_number} | ₹{payment.amount} | {refund_mode}{ref_note}",
-        )
-        messages.success(
-            request,
-            f"Refund recorded for Token #{appt.token_number} (₹{payment.amount} via {refund_mode.upper()}).",
-        )
+        _log_action(request, "payment_refunded", "Payment", payment.pk, f"{payment.receipt_number} | ₹{payment.amount} | {refund_mode}{ref_note}")
+        messages.success(request, f"Refund recorded for Token #{appt.token_number} (₹{payment.amount} via {refund_mode.upper()}).")
     else:
         messages.info(request, f"Payment {payment.receipt_number} was already refunded.")
 
@@ -1027,9 +1048,7 @@ def receipt_view(request, pk):
     payment = get_object_or_404(Payment, pk=pk)
     appt = payment.appointment
     is_staff = request.user.is_superuser or request.user.role in (
-        User.ROLE_RECEPTIONIST,
-        User.ROLE_DOCTOR,
-        User.ROLE_ADMIN,
+        User.ROLE_RECEPTIONIST, User.ROLE_DOCTOR, User.ROLE_ADMIN,
     )
     if not is_staff and appt.patient_account_id != request.user.pk:
         return HttpResponseForbidden("You do not have permission to view this receipt.")
@@ -1058,7 +1077,7 @@ def feedback_view(request, pk):
     return render(request, "clinics/feedback.html", {"clinic": clinic, "appt": appt})
 
 
-# ---------------- STAGE 5: ADMIN ANALYTICS, CSV, TV DISPLAY & QR POSTER ---------------- #
+# ---------------- ADMIN ANALYTICS, CSV, TV DISPLAY & QR POSTER ---------------- #
 
 @admin_required
 def admin_dashboard_view(request):
@@ -1067,7 +1086,7 @@ def admin_dashboard_view(request):
     today_start = timezone.make_aware(datetime.combine(today, datetime.min.time()))
     today_end = today_start + timedelta(days=1)
 
-    today_appts = Appointment.objects.filter(clinic=clinic, date=today) if clinic else Appointment.objects.none()
+    today_appts = Appointment.objects.filter(clinic=clinic, session_date=today) if clinic else Appointment.objects.none()
     stats = {
         "total_today": today_appts.count(),
         "completed_today": today_appts.filter(status=Appointment.STATUS_COMPLETED).count(),
@@ -1077,17 +1096,13 @@ def admin_dashboard_view(request):
         "walkin_today": today_appts.filter(is_walkin=True).count(),
     }
 
-    today_payments = Payment.objects.filter(appointment__clinic=clinic, appointment__date=today) if clinic else Payment.objects.none()
+    today_payments = Payment.objects.filter(appointment__clinic=clinic, appointment__session_date=today) if clinic else Payment.objects.none()
     gross_total = today_payments.aggregate(total=Sum("amount"))["total"] or 0
     revenue_cash = today_payments.filter(mode="cash").aggregate(total=Sum("amount"))["total"] or 0
     revenue_upi = today_payments.filter(mode="upi").aggregate(total=Sum("amount"))["total"] or 0
 
     today_refunds = (
-        Payment.objects.filter(
-            appointment__clinic=clinic,
-            refunded_at__gte=today_start,
-            refunded_at__lt=today_end,
-        )
+        Payment.objects.filter(appointment__clinic=clinic, refunded_at__gte=today_start, refunded_at__lt=today_end)
         if clinic
         else Payment.objects.none()
     )
@@ -1104,7 +1119,7 @@ def admin_dashboard_view(request):
     seven_days = []
     for i in range(6, -1, -1):
         d = today - timedelta(days=i)
-        cnt = Appointment.objects.filter(clinic=clinic, date=d).count() if clinic else 0
+        cnt = Appointment.objects.filter(clinic=clinic, session_date=d).count() if clinic else 0
         seven_days.append({"date": d.strftime("%b %d"), "count": cnt})
 
     recent_logs = ActivityLog.objects.select_related("actor").order_by("-created_at")[:15]
@@ -1134,17 +1149,18 @@ def export_csv_view(request):
     response["Content-Disposition"] = f'attachment; filename="city_clinic_report_{timezone.localdate()}.csv"'
 
     writer = csv.writer(response)
-    writer.writerow(["Date", "Token", "Patient", "Age", "Gender", "Doctor", "Status", "Priority", "Walk-In", "Amount (INR)", "Mode", "Receipt No", "Refunded Amount", "Refund Mode", "Refund Ref", "Refunded At"])
+    writer.writerow(["Date", "Session", "Token", "Patient", "Age", "Gender", "Doctor", "Status", "Priority", "Walk-In", "Amount (INR)", "Mode", "Receipt No", "Refunded Amount", "Refund Mode", "Refund Ref", "Refunded At"])
 
     appts = (
         Appointment.objects.filter(clinic=clinic)
         .select_related("family_member", "doctor", "payment")
-        .order_by("-date", "token_number")
+        .order_by("-session_date", "token_number")
     )
     for appt in appts:
         pay = getattr(appt, "payment", None)
         writer.writerow([
-            appt.date,
+            appt.session_date,
+            appt.session_name,
             appt.token_number,
             appt.family_member.name,
             appt.family_member.age,
@@ -1170,13 +1186,23 @@ def tv_display_view(request):
     today = timezone.localdate()
     doctor = Doctor.objects.filter(clinic=clinic, is_active=True).first() if clinic else None
 
+    tabs = []
+    selected_tab = None
     current_called = None
     upcoming = []
     if doctor:
-        all_today = Appointment.objects.filter(clinic=clinic, doctor=doctor, date=today).select_related("family_member")
-        current_called = all_today.filter(status=Appointment.STATUS_CALLED).order_by("token_number").first()
-        upcoming_qs = all_today.filter(status__in=[Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN])
-        upcoming = list(_priority_ordered_qs(upcoming_qs)[:6])
+        tabs, selected_tab = _get_active_session_tabs(clinic, doctor, ref_date=today)
+        if selected_tab:
+            all_qs = list(
+                Appointment.objects.filter(
+                    clinic=clinic,
+                    doctor=doctor,
+                    session_date=selected_tab["session_date"],
+                    session_key=selected_tab["session_key"],
+                ).select_related("family_member")
+            )
+            current_called = next((a for a in sorted(all_qs, key=_queue_sort_key) if a.status == Appointment.STATUS_CALLED), None)
+            upcoming = [a for a in sorted(all_qs, key=_queue_sort_key) if a.status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN)][:6]
 
     return render(
         request,
@@ -1184,6 +1210,8 @@ def tv_display_view(request):
         {
             "clinic": clinic,
             "doctor": doctor,
+            "session_tabs": tabs,
+            "selected_tab": selected_tab,
             "today": today,
             "current_called": current_called,
             "upcoming": upcoming,
