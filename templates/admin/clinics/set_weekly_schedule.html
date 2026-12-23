@@ -1,0 +1,286 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<style>
+  .ws-container { max-width: 1120px; margin: 0 auto; }
+  .ws-toolbar {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+    background: var(--darkened-bg); border: 1px solid var(--hairline-color);
+    padding: 14px; border-radius: 6px; margin-bottom: 18px;
+  }
+  .ws-day-card {
+    background: var(--body-bg); border: 1px solid var(--hairline-color);
+    border-radius: 6px; margin-bottom: 16px; overflow: hidden;
+  }
+  .ws-day-header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+    background: var(--darkened-bg); padding: 10px 14px; border-bottom: 1px solid var(--hairline-color);
+  }
+  .ws-day-title { font-weight: 600; font-size: 15px; color: var(--body-fg); }
+  .ws-row {
+    display: grid;
+    grid-template-columns: 1.5fr 1fr 1fr 0.8fr 0.8fr 0.6fr auto;
+    gap: 8px; align-items: center; padding: 10px 14px;
+    border-bottom: 1px solid var(--hairline-color);
+  }
+  .ws-row.ws-row-error {
+    background: rgba(220, 53, 69, 0.12);
+    border-left: 4px solid #dc3545;
+  }
+  .ws-row input[type="text"],
+  .ws-row input[type="time"],
+  .ws-row input[type="number"] {
+    width: 100%; box-sizing: border-box;
+    background: var(--body-bg); color: var(--body-fg);
+    border: 1px solid var(--border-color); border-radius: 4px; padding: 6px 8px;
+  }
+  .ws-error-msg {
+    grid-column: 1 / -1; color: #e35d6a; font-size: 12px; font-weight: 600;
+  }
+  .ws-overnight-badge {
+    display: inline-block; font-size: 11px; color: var(--primary-fg);
+    background: var(--secondary); padding: 2px 6px; border-radius: 3px; margin-top: 2px;
+  }
+  .ws-copy-bar {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    padding: 8px 14px; background: var(--darkened-bg); font-size: 12px;
+  }
+  .ws-btn {
+    padding: 6px 12px; border-radius: 4px; border: 1px solid var(--border-color);
+    background: var(--button-bg); color: var(--button-fg); cursor: pointer; font-size: 13px;
+  }
+  .ws-btn-danger { background: #a41515; color: #fff; border-color: #a41515; }
+  .ws-alert {
+    padding: 12px 14px; border-radius: 6px; margin-bottom: 16px;
+    border: 1px solid #dc3545; background: rgba(220, 53, 69, 0.12); color: var(--body-fg);
+  }
+  .ws-confirm-box {
+    padding: 14px; border-radius: 6px; margin-bottom: 18px;
+    border: 1px solid #f0ad4e; background: rgba(240, 173, 78, 0.14); color: var(--body-fg);
+  }
+  .ws-note { font-size: 12px; color: var(--body-quiet-color); margin-top: 4px; }
+  @media (max-width: 780px) {
+    .ws-row { grid-template-columns: 1fr 1fr; }
+  }
+</style>
+
+<div class="ws-container">
+  <h1>Set weekly schedule</h1>
+  <p class="ws-note">
+    Holidays and leave apply to specific dates — use
+    <a href="{% url 'admin:clinics_scheduleoverride_changelist' %}">Schedule overrides</a> for date-specific cancellations or extra shifts.
+  </p>
+
+  <form method="get" action="{% url 'admin:clinics_doctorschedule_set_weekly' %}" class="ws-toolbar">
+    <label for="doctor_select"><strong>Doctor:</strong></label>
+    <select id="doctor_select" name="doctor_id" onchange="this.form.submit()">
+      {% for doc in doctors %}
+        <option value="{{ doc.pk }}" {% if selected_doctor and selected_doctor.pk == doc.pk %}selected{% endif %}>
+          {{ doc.name }} — {{ doc.clinic.name }}
+        </option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="ws-btn">Load</button>
+  </form>
+
+  {% if form_errors %}
+    <div class="ws-alert">
+      <strong>Please fix the highlighted errors before saving (nothing was saved):</strong>
+      <ul>
+        {% for err in form_errors %}
+          <li>{{ err }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+  {% endif %}
+
+  {% if selected_doctor %}
+  <form method="post" id="weekly-schedule-form" novalidate>
+    {% csrf_token %}
+    <input type="hidden" name="doctor_id" value="{{ selected_doctor.pk }}">
+
+    {% if needs_confirmation %}
+      <div class="ws-confirm-box">
+        <strong>Confirmation required — upcoming bookings will be affected</strong>
+        <p>Sessions with upcoming bookings that you removed will be <em>deactivated</em> (not deleted). Token numbers and past booking details will not change.</p>
+        <ul>
+          {% for item in affected_patients %}
+            <li>
+              <strong>Token #{{ item.token_number }}</strong> — {{ item.patient }}
+              ({{ item.session_date }}, {{ item.session_name }} — {{ item.action_label }})
+              · <a href="{{ item.wa_url }}" target="_blank" rel="noopener">WhatsApp patient</a>
+            </li>
+          {% endfor %}
+        </ul>
+        <input type="hidden" name="confirm_affected" value="1">
+        <button type="submit" class="ws-btn" style="margin-top:8px;">Confirm &amp; Save whole week</button>
+      </div>
+    {% endif %}
+
+    {% for day in days_data %}
+      <div class="ws-day-card" data-day="{{ day.day_of_week }}">
+        <div class="ws-day-header">
+          <span class="ws-day-title">{{ day.label }}</span>
+          <button type="button" class="ws-btn" onclick="addSessionRow({{ day.day_of_week }})">+ Add session</button>
+        </div>
+
+        <div class="ws-rows" id="rows-day-{{ day.day_of_week }}">
+          {% for row in day.rows %}
+            <div class="ws-row {% if row.error %}ws-row-error{% endif %}">
+              <input type="hidden" name="day_{{ day.day_of_week }}_id" value="{{ row.id }}">
+              <div>
+                <input type="text" name="day_{{ day.day_of_week }}_name" value="{{ row.name }}" placeholder="Session name">
+              </div>
+              <div>
+                <input type="time" class="ws-start" name="day_{{ day.day_of_week }}_start_time" value="{{ row.start_time }}" onchange="updateOvernight(this)">
+              </div>
+              <div>
+                <input type="time" class="ws-end" name="day_{{ day.day_of_week }}_end_time" value="{{ row.end_time }}" onchange="updateOvernight(this)">
+                <span class="ws-overnight-badge" style="display:none;">ends next day</span>
+              </div>
+              <div>
+                <input type="number" min="1" name="day_{{ day.day_of_week }}_max_tokens" value="{{ row.max_tokens }}" placeholder="Max tokens">
+              </div>
+              <div>
+                <input type="number" min="1" name="day_{{ day.day_of_week }}_avg_minutes" value="{{ row.avg_minutes_per_patient }}" placeholder="Min/patient">
+              </div>
+              <div>
+                <label style="white-space:nowrap;">
+                  <input type="checkbox" class="ws-active-cb" name="day_{{ day.day_of_week }}_is_active" value="{{ forloop.counter0 }}" {% if row.is_active %}checked{% endif %}>
+                  Active
+                </label>
+              </div>
+              <div>
+                <button type="button" class="ws-btn ws-btn-danger" onclick="removeRow(this)">Remove</button>
+              </div>
+              {% if row.error %}
+                <div class="ws-error-msg">{{ row.error }}</div>
+              {% endif %}
+            </div>
+          {% endfor %}
+        </div>
+
+        <div class="ws-copy-bar">
+          <strong>Copy to selected days:</strong>
+          {% for td, tlabel in days_meta %}
+            {% if td != day.day_of_week %}
+              <label>
+                <input type="checkbox" class="copy-target-{{ day.day_of_week }}" value="{{ td }}"> {{ tlabel|slice:":3" }}
+              </label>
+            {% endif %}
+          {% endfor %}
+          <button type="button" class="ws-btn" onclick="copyDay({{ day.day_of_week }})">Copy</button>
+        </div>
+      </div>
+    {% endfor %}
+
+    <div class="submit-row" style="margin-top:16px;">
+      <button type="submit" class="default ws-btn">Save whole week</button>
+    </div>
+  </form>
+  {% endif %}
+</div>
+
+<script>
+  function reindexDay(day) {
+    const container = document.getElementById("rows-day-" + day);
+    const rows = container.querySelectorAll(".ws-row");
+    rows.forEach((row, idx) => {
+      const cb = row.querySelector(".ws-active-cb");
+      if (cb) cb.value = String(idx);
+    });
+  }
+
+  function updateOvernight(el) {
+    const row = el.closest(".ws-row");
+    if (!row) return;
+    const st = row.querySelector(".ws-start").value;
+    const et = row.querySelector(".ws-end").value;
+    const badge = row.querySelector(".ws-overnight-badge");
+    if (st && et && et < st) {
+      badge.style.display = "inline-block";
+    } else {
+      badge.style.display = "none";
+    }
+  }
+
+  function addSessionRow(day, data) {
+    const container = document.getElementById("rows-day-" + day);
+    const div = document.createElement("div");
+    div.className = "ws-row";
+    const d = data || {id: "", name: "", start_time: "", end_time: "", max_tokens: "", avg_minutes_per_patient: "", is_active: true};
+    div.innerHTML = `
+      <input type="hidden" name="day_${day}_id" value="${d.id}">
+      <div><input type="text" name="day_${day}_name" value="${d.name}" placeholder="Session name"></div>
+      <div><input type="time" class="ws-start" name="day_${day}_start_time" value="${d.start_time}" onchange="updateOvernight(this)"></div>
+      <div>
+        <input type="time" class="ws-end" name="day_${day}_end_time" value="${d.end_time}" onchange="updateOvernight(this)">
+        <span class="ws-overnight-badge" style="display:none;">ends next day</span>
+      </div>
+      <div><input type="number" min="1" name="day_${day}_max_tokens" value="${d.max_tokens}" placeholder="Max tokens"></div>
+      <div><input type="number" min="1" name="day_${day}_avg_minutes" value="${d.avg_minutes_per_patient}" placeholder="Min/patient"></div>
+      <div><label style="white-space:nowrap;"><input type="checkbox" class="ws-active-cb" name="day_${day}_is_active" value="0" ${d.is_active ? "checked" : ""}> Active</label></div>
+      <div><button type="button" class="ws-btn ws-btn-danger" onclick="removeRow(this)">Remove</button></div>
+    `;
+    container.appendChild(div);
+    reindexDay(day);
+    updateOvernight(div.querySelector(".ws-end"));
+  }
+
+  function removeRow(btn) {
+    const card = btn.closest(".ws-day-card");
+    const day = card.getAttribute("data-day");
+    const container = btn.closest(".ws-rows");
+    btn.closest(".ws-row").remove();
+    if (container.querySelectorAll(".ws-row").length === 0) {
+      addSessionRow(day);
+    } else {
+      reindexDay(day);
+    }
+  }
+
+  function getDayFilledRows(day) {
+    const container = document.getElementById("rows-day-" + day);
+    const result = [];
+    container.querySelectorAll(".ws-row").forEach((row) => {
+      const name = row.querySelector(`input[name="day_${day}_name"]`).value.trim();
+      const st = row.querySelector(`input[name="day_${day}_start_time"]`).value.trim();
+      const et = row.querySelector(`input[name="day_${day}_end_time"]`).value.trim();
+      const mt = row.querySelector(`input[name="day_${day}_max_tokens"]`).value.trim();
+      const am = row.querySelector(`input[name="day_${day}_avg_minutes"]`).value.trim();
+      const active = row.querySelector(".ws-active-cb").checked;
+      if (name || st || et || mt || am) {
+        result.push({id: "", name, start_time: st, end_time: et, max_tokens: mt, avg_minutes_per_patient: am, is_active: active});
+      }
+    });
+    return result;
+  }
+
+  function copyDay(srcDay) {
+    const sourceRows = getDayFilledRows(srcDay);
+    if (sourceRows.length === 0) {
+      alert("No filled sessions on this day to copy.");
+      return;
+    }
+    const targets = Array.from(document.querySelectorAll(`.copy-target-${srcDay}:checked`)).map((cb) => cb.value);
+    if (targets.length === 0) {
+      alert("Select at least one target day to copy to.");
+      return;
+    }
+    const filledTargets = targets.filter((t) => getDayFilledRows(t).length > 0);
+    if (filledTargets.length > 0) {
+      const ok = confirm("Some selected days already have filled rows. Overwrite them?");
+      if (!ok) return;
+    }
+    targets.forEach((t) => {
+      const container = document.getElementById("rows-day-" + t);
+      container.innerHTML = "";
+      sourceRows.forEach((r) => addSessionRow(t, r));
+      reindexDay(t);
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll(".ws-end").forEach(updateOvernight);
+  });
+</script>
+{% endblock %}

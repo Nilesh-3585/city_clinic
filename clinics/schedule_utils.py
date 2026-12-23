@@ -1,160 +1,153 @@
-from datetime import timedelta
-from urllib.parse import quote
+from datetime import time
 from django.core.exceptions import ValidationError
-from django.utils import timezone
-from .models import Appointment, DoctorSchedule, ScheduleOverride
 
-WEEK_MINUTES = 7 * 24 * 60  # 10,080 minutes
-
-ACTIVE_STATUSES = (
-    Appointment.STATUS_BOOKED,
-    Appointment.STATUS_CHECKED_IN,
-    Appointment.STATUS_CALLED,
-    Appointment.STATUS_SKIPPED,
-)
+MINUTES_IN_DAY = 24 * 60
+MINUTES_IN_WEEK = 7 * MINUTES_IN_DAY
 
 
-def _time_to_minutes(t) -> int:
+def _time_to_minutes(t: time) -> int:
     return t.hour * 60 + t.minute
 
 
-def _weekly_intervals(day_of_week: int, start_time, end_time):
+def expand_weekly_intervals(day_of_week: int, start_time: time, end_time: time):
     """
-    Convert a weekly schedule into one or two [start, end) intervals
-    inside [0, 10080), properly wrapping Sunday night into Monday morning.
+    Convert a weekly session into one or two intervals within [0, 10080)
+    so overnight sessions (including Sunday night -> Monday morning) can be
+    compared accurately for overlaps.
     """
-    start = day_of_week * 1440 + _time_to_minutes(start_time)
-    end = day_of_week * 1440 + _time_to_minutes(end_time)
-    if end <= start:
-        end += 1440  # overnight: ends the next day
-    if end <= WEEK_MINUTES:
-        return [(start, end)]
-    return [(start, WEEK_MINUTES), (0, end - WEEK_MINUTES)]
+    start_m = day_of_week * MINUTES_IN_DAY + _time_to_minutes(start_time)
+    end_m = day_of_week * MINUTES_IN_DAY + _time_to_minutes(end_time)
+    if end_m <= start_m:
+        # Overnight: crosses midnight into the next day
+        end_m += MINUTES_IN_DAY
+
+    if end_m <= MINUTES_IN_WEEK:
+        return [(start_m, end_m)]
+    # Wraps from Sunday into Monday
+    return [(start_m, MINUTES_IN_WEEK), (0, end_m - MINUTES_IN_WEEK)]
 
 
-def _intervals_overlap(a_list, b_list) -> bool:
-    for a_start, a_end in a_list:
-        for b_start, b_end in b_list:
-            if a_start < b_end and b_start < a_end:
-                return True
-    return False
+def intervals_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> bool:
+    return max(a_start, b_start) < min(a_end, b_end)
 
 
-def validate_weekly_schedule_no_overlap(doctor, day_of_week, start_time, end_time, is_active=True, exclude_pk=None):
+def validate_weekly_schedule_no_overlap(
+    doctor,
+    day_of_week: int,
+    start_time: time,
+    end_time: time,
+    exclude_pk=None,
+):
+    """Validate a single DoctorSchedule row against existing active schedules."""
+    from .models import DoctorSchedule
+
     if start_time == end_time:
-        raise ValidationError("Start time and end time cannot be equal.")
+        raise ValidationError("Start time and end time cannot be the same.")
 
-    if not is_active:
-        return
+    new_intervals = expand_weekly_intervals(day_of_week, start_time, end_time)
+    qs = DoctorSchedule.objects.filter(doctor=doctor, is_active=True)
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
 
-    new_intervals = _weekly_intervals(day_of_week, start_time, end_time)
-    others = DoctorSchedule.objects.filter(
-        doctor=doctor,
-        is_active=True,
-        is_holiday=False,
-    )
-    if exclude_pk:
-        others = others.exclude(pk=exclude_pk)
-
-    for other in others:
-        other_intervals = _weekly_intervals(other.day_of_week, other.start_time, other.end_time)
-        if _intervals_overlap(new_intervals, other_intervals):
-            raise ValidationError(
-                f"Overlaps with existing active session: {other.get_day_of_week_display()} "
-                f"'{other.name}' ({other.start_time.strftime('%H:%M')}-{other.end_time.strftime('%H:%M')})."
-            )
-
-
-def _date_interval(target_date, start_time, end_time):
-    """Return a timezone-aware-equivalent naive (start_dt, end_dt) tuple for date comparisons."""
-    from datetime import datetime
-
-    start_dt = datetime.combine(target_date, start_time)
-    end_dt = datetime.combine(target_date, end_time)
-    if end_dt <= start_dt:
-        end_dt += timedelta(days=1)
-    return start_dt, end_dt
-
-
-def validate_override_no_overlap(override: ScheduleOverride):
-    if override.override_type == ScheduleOverride.TYPE_CANCEL:
-        return
-
-    if not override.start_time or not override.end_time:
-        raise ValidationError("Start time and end time are required for Modify and Extra sessions.")
-
-    if override.start_time == override.end_time:
-        raise ValidationError("Start time and end time cannot be equal.")
-
-    new_start, new_end = _date_interval(override.date, override.start_time, override.end_time)
-
-    # Check adjacent dates (previous day overnight, same day, next day)
-    check_dates = [
-        override.date - timedelta(days=1),
-        override.date,
-        override.date + timedelta(days=1),
-    ]
-
-    for d in check_dates:
-        # Build effective sessions for date d
-        base_qs = DoctorSchedule.objects.filter(
-            doctor=override.doctor,
-            day_of_week=d.weekday(),
-            is_active=True,
-            is_holiday=False,
+    for existing in qs:
+        existing_intervals = expand_weekly_intervals(
+            existing.day_of_week, existing.start_time, existing.end_time
         )
-        overrides_on_d = list(
-            ScheduleOverride.objects.filter(doctor=override.doctor, date=d).exclude(pk=override.pk)
-        )
-        cancelled_ids = {o.base_schedule_id for o in overrides_on_d if o.override_type == ScheduleOverride.TYPE_CANCEL}
-        modified_map = {
-            o.base_schedule_id: o for o in overrides_on_d if o.override_type == ScheduleOverride.TYPE_MODIFY
-        }
-
-        for sched in base_qs:
-            if sched.pk in cancelled_ids:
-                continue
-            if override.override_type == ScheduleOverride.TYPE_MODIFY and override.base_schedule_id == sched.pk and d == override.date:
-                continue
-            mod = modified_map.get(sched.pk)
-            s_time = mod.start_time if (mod and mod.start_time) else sched.start_time
-            e_time = mod.end_time if (mod and mod.end_time) else sched.end_time
-            s_dt, e_dt = _date_interval(d, s_time, e_time)
-            if new_start < e_dt and s_dt < new_end:
-                raise ValidationError(
-                    f"Overlaps with session '{sched.name}' on {d} "
-                    f"({s_time.strftime('%H:%M')}-{e_time.strftime('%H:%M')})."
-                )
-
-        for ovr in overrides_on_d:
-            if ovr.override_type == ScheduleOverride.TYPE_EXTRA and ovr.start_time and ovr.end_time:
-                s_dt, e_dt = _date_interval(d, ovr.start_time, ovr.end_time)
-                if new_start < e_dt and s_dt < new_end:
+        for ns, ne in new_intervals:
+            for es, ee in existing_intervals:
+                if intervals_overlap(ns, ne, es, ee):
                     raise ValidationError(
-                        f"Overlaps with extra session '{ovr.name}' on {d} "
-                        f"({ovr.start_time.strftime('%H:%M')}-{ovr.end_time.strftime('%H:%M')})."
+                        f"Overlaps with {existing.get_day_of_week_display()} "
+                        f"'{existing.name}' ({existing.start_time.strftime('%H:%M')}-"
+                        f"{existing.end_time.strftime('%H:%M')})."
                     )
 
 
-def whatsapp_link(phone: str, message: str) -> str:
-    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
-    if len(digits) == 10:
-        digits = f"91{digits}"
-    if digits:
-        return f"https://wa.me/{digits}?text={quote(message)}"
-    return f"https://wa.me/?text={quote(message)}"
+def validate_weekly_schedule_rows(rows):
+    """
+    Validate all submitted rows for a doctor's entire week in memory.
 
+    Each item in `rows` is a dict containing:
+      - day_of_week (int 0..6)
+      - row_index (int)
+      - id (str or None)
+      - name (str)
+      - start_time (time)
+      - end_time (time)
+      - max_tokens (int)
+      - avg_minutes_per_patient (int)
+      - is_active (bool)
 
-def get_affected_upcoming_appointments(doctor, base_schedule=None, target_date=None):
-    today = timezone.localdate()
-    qs = Appointment.objects.filter(
-        doctor=doctor,
-        status__in=ACTIVE_STATUSES,
-    ).select_related("family_member", "patient_account")
-    if target_date:
-        qs = qs.filter(session_date=target_date)
-    else:
-        qs = qs.filter(session_date__gte=today)
-    if base_schedule:
-        qs = qs.filter(session=base_schedule)
-    return qs.order_by("session_date", "token_number")
+    Returns a list of error dicts: {"day_of_week": d, "row_index": i, "message": "..."}
+    """
+    errors = []
+    active_intervals = []
+    day_names = {
+        0: "Monday",
+        1: "Tuesday",
+        2: "Wednesday",
+        3: "Thursday",
+        4: "Friday",
+        5: "Saturday",
+        6: "Sunday",
+    }
+
+    for row in rows:
+        d = row["day_of_week"]
+        idx = row["row_index"]
+        st = row["start_time"]
+        et = row["end_time"]
+
+        if st == et:
+            errors.append(
+                {
+                    "day_of_week": d,
+                    "row_index": idx,
+                    "message": "Start time and end time cannot be the same.",
+                }
+            )
+            continue
+
+        if row["max_tokens"] <= 0:
+            errors.append(
+                {
+                    "day_of_week": d,
+                    "row_index": idx,
+                    "message": "Max tokens must be a positive number.",
+                }
+            )
+
+        if row["avg_minutes_per_patient"] <= 0:
+            errors.append(
+                {
+                    "day_of_week": d,
+                    "row_index": idx,
+                    "message": "Minutes per patient must be a positive number.",
+                }
+            )
+
+        if not row["is_active"]:
+            continue
+
+        new_intervals = expand_weekly_intervals(d, st, et)
+        for prev_row, prev_intervals in active_intervals:
+            found_overlap = False
+            for ns, ne in new_intervals:
+                for ps, pe in prev_intervals:
+                    if intervals_overlap(ns, ne, ps, pe):
+                        found_overlap = True
+                        break
+                if found_overlap:
+                    break
+            if found_overlap:
+                msg = (
+                    f"Overlaps with {day_names[prev_row['day_of_week']]} "
+                    f"'{prev_row['name']}' ({prev_row['start_time'].strftime('%H:%M')}-"
+                    f"{prev_row['end_time'].strftime('%H:%M')})."
+                )
+                errors.append({"day_of_week": d, "row_index": idx, "message": msg})
+                break
+
+        active_intervals.append((row, new_intervals))
+
+    return errors

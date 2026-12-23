@@ -37,7 +37,6 @@ def resolve_sessions_for_date(clinic: Clinic, doctor: Doctor, target_date, inclu
         doctor=doctor,
         day_of_week=target_date.weekday(),
         is_active=True,
-        is_holiday=False,
     ).order_by("start_time")
 
     overrides = list(ScheduleOverride.objects.filter(doctor=doctor, date=target_date))

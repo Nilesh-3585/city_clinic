@@ -45,14 +45,14 @@ class Migration(migrations.Migration):
             model_name='appointment',
             name='clinics_app_patient_07faf3_idx',
         ),
+        migrations.AlterUniqueTogether(
+            name='tokencounter',
+            unique_together=set(),
+        ),
         migrations.RenameField(
             model_name='tokencounter',
             old_name='date',
             new_name='session_date',
-        ),
-        migrations.AlterUniqueTogether(
-            name='tokencounter',
-            unique_together=set(),
         ),
         migrations.AddField(
             model_name='appointment',
