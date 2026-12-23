@@ -122,7 +122,7 @@ def verify_otp_view(request):
         login(request, user)
         request.session.pop("dev_test_otp", None)
         messages.success(request, "Logged in successfully!")
-        return redirect("clinics:book_token")
+        return redirect("clinics:my_tokens")
 
     return render(
         request,

@@ -32,6 +32,13 @@ ALLOWED_REPORT_EXTS = {".pdf", ".jpg", ".jpeg", ".png"}
 MAX_REPORT_BYTES = 5 * 1024 * 1024  # 5 MB
 REPORT_LINK_MAX_AGE = 300  # 5 minutes
 
+ACTIVE_STATUSES = (
+    Appointment.STATUS_BOOKED,
+    Appointment.STATUS_CHECKED_IN,
+    Appointment.STATUS_CALLED,
+    Appointment.STATUS_SKIPPED,
+)
+
 admin_required = staff_required([User.ROLE_ADMIN])
 
 
@@ -73,6 +80,27 @@ def _build_report_links(appt, user_pk):
         url = reverse("clinics:download_report", kwargs={"token": signed})
         links.append({"id": rep.pk, "title": rep.title, "url": url})
     return links
+
+
+def _find_duplicate_active_token(clinic, doctor, patient_account, member_name: str, appt_date, exclude_pk=None):
+    """Return an existing active token for the same person, doctor, and date (case-insensitive name)."""
+    target_name = (member_name or "").strip().lower()
+    qs = (
+        Appointment.objects.filter(
+            clinic=clinic,
+            doctor=doctor,
+            patient_account=patient_account,
+            date=appt_date,
+            status__in=ACTIVE_STATUSES,
+        )
+        .select_related("family_member")
+    )
+    if exclude_pk is not None:
+        qs = qs.exclude(pk=exclude_pk)
+    for appt in qs:
+        if (appt.family_member.name or "").strip().lower() == target_name:
+            return appt
+    return None
 
 
 def home_view(request):
@@ -118,6 +146,24 @@ def book_token_view(request):
             if not new_name or not new_age.isdigit():
                 messages.error(request, "Please enter patient name and valid age.")
                 return redirect("clinics:book_token")
+
+            # Check duplicate before creating a new FamilyMember record
+            existing_dup = _find_duplicate_active_token(
+                clinic=clinic,
+                doctor=doctor,
+                patient_account=request.user,
+                member_name=new_name,
+                appt_date=appt_date,
+            )
+            if existing_dup:
+                messages.error(
+                    request,
+                    f"An active token (#{existing_dup.token_number}) already exists for "
+                    f"{existing_dup.family_member.name} with {doctor.name} on "
+                    f"{appt_date.strftime('%b %d, %Y')}. You can view or reschedule it in My Tokens.",
+                )
+                return redirect("clinics:my_tokens")
+
             member = FamilyMember.objects.create(
                 owner=request.user,
                 name=new_name.title(),
@@ -127,6 +173,21 @@ def book_token_view(request):
             )
         else:
             member = get_object_or_404(FamilyMember, pk=family_id, owner=request.user)
+            existing_dup = _find_duplicate_active_token(
+                clinic=clinic,
+                doctor=doctor,
+                patient_account=request.user,
+                member_name=member.name,
+                appt_date=appt_date,
+            )
+            if existing_dup:
+                messages.error(
+                    request,
+                    f"An active token (#{existing_dup.token_number}) already exists for "
+                    f"{member.name} with {doctor.name} on "
+                    f"{appt_date.strftime('%b %d, %Y')}. You can view or reschedule it in My Tokens.",
+                )
+                return redirect("clinics:my_tokens")
 
         try:
             appt = create_appointment_atomic(
@@ -162,9 +223,12 @@ def book_token_view(request):
 def my_tokens_view(request):
     clinic = Clinic.objects.filter(is_active=True).first()
     today = timezone.localdate()
+    now_local = timezone.localtime()
+    show_all = request.GET.get("show_all") == "1"
+
     appointments = (
         Appointment.objects.filter(patient_account=request.user)
-        .select_related("doctor", "family_member")
+        .select_related("doctor", "family_member", "payment")
         .prefetch_related("reports")
         .order_by("-date", "-token_number")
     )
@@ -176,21 +240,20 @@ def my_tokens_view(request):
     }
 
     has_active_today = False
-    enriched = []
+    active_items = []
+    history_items = []
+
     for appt in appointments:
         is_today = appt.date == today
         is_future = appt.date > today
+        is_active = (is_today or is_future) and appt.status in ACTIVE_STATUSES
         current_token = None
         people_ahead = None
         est_wait = None
+        est_visit_time = None
         in_cabin_ahead = False
 
-        if is_today and appt.status in (
-            Appointment.STATUS_BOOKED,
-            Appointment.STATUS_CHECKED_IN,
-            Appointment.STATUS_CALLED,
-            Appointment.STATUS_SKIPPED,
-        ):
+        if is_today and appt.status in ACTIVE_STATUSES:
             has_active_today = True
 
             current_called = (
@@ -230,31 +293,44 @@ def my_tokens_view(request):
                 in_cabin_ahead = current_called is not None
                 wait_count = waiting_ahead + (1 if in_cabin_ahead else 0)
                 est_wait = wait_count * appt.doctor.avg_minutes_per_patient
+                est_visit_time = now_local + timedelta(minutes=est_wait)
 
-        enriched.append(
-            {
-                "appt": appt,
-                "is_today": is_today,
-                "is_future": is_future,
-                "current_token": current_token,
-                "people_ahead": people_ahead,
-                "in_cabin_ahead": in_cabin_ahead,
-                "est_wait": est_wait,
-                "report_links": _build_report_links(appt, request.user.pk),
-                "has_feedback": hasattr(appt, "feedback"),
-                "payment": getattr(appt, "payment", None),
-            }
-        )
+        item = {
+            "appt": appt,
+            "is_today": is_today,
+            "is_future": is_future,
+            "current_token": current_token,
+            "people_ahead": people_ahead,
+            "in_cabin_ahead": in_cabin_ahead,
+            "est_wait": est_wait,
+            "est_visit_time": est_visit_time,
+            "report_links": _build_report_links(appt, request.user.pk),
+            "has_feedback": hasattr(appt, "feedback"),
+            "payment": getattr(appt, "payment", None),
+        }
+
+        if is_active:
+            active_items.append(item)
+        else:
+            history_items.append(item)
+
+    total_history_count = len(history_items)
+    has_more_history = (not show_all) and total_history_count > 5
+    visible_history_items = history_items if show_all else history_items[:5]
 
     return render(
         request,
         "clinics/my_tokens.html",
         {
             "clinic": clinic,
-            "items": enriched,
+            "active_items": active_items,
+            "history_items": visible_history_items,
+            "total_history_count": total_history_count,
+            "has_more_history": has_more_history,
+            "show_all": show_all,
             "today": today,
             "has_active_today": has_active_today,
-            "last_updated": timezone.localtime(),
+            "last_updated": now_local,
         },
     )
 
@@ -313,6 +389,23 @@ def reschedule_token_view(request, pk):
         if new_date < today or new_date > max_date:
             messages.error(request, "Please select today or a date within 14 days.")
             return redirect("clinics:reschedule", pk=pk)
+
+        existing_dup = _find_duplicate_active_token(
+            clinic=old_appt.clinic,
+            doctor=old_appt.doctor,
+            patient_account=request.user,
+            member_name=old_appt.family_member.name,
+            appt_date=new_date,
+            exclude_pk=old_appt.pk,
+        )
+        if existing_dup:
+            messages.error(
+                request,
+                f"An active token (#{existing_dup.token_number}) already exists for "
+                f"{old_appt.family_member.name} with {old_appt.doctor.name} on "
+                f"{new_date.strftime('%b %d, %Y')}.",
+            )
+            return redirect("clinics:my_tokens")
 
         try:
             new_appt = create_appointment_atomic(

@@ -53,6 +53,21 @@
       font-size: 0.78rem;
       margin-top: 4px;
     }
+    .section-title {
+      margin: 18px 0 8px;
+      font-size: 1rem;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .urgent-box {
+      border-left: 4px solid #ef4444;
+      background: rgba(239, 68, 68, 0.1);
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 14px;
+      font-size: 0.9rem;
+    }
   </style>
 
   <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
@@ -71,7 +86,13 @@
     <a class="btn btn-sm" href="{% url 'clinics:book_token' %}">+ Book New</a>
   </div>
 
-  {% for item in items %}
+  <div class="urgent-box">
+    <strong style="color:#f87171;">Urgent Care Notice:</strong>
+    Chest pain, breathing trouble or heavy bleeding? Don't wait for a token. Tell reception or call <strong>108</strong>.
+  </div>
+
+  <h3 class="section-title">Active Visit</h3>
+  {% for item in active_items %}
     {% with appt=item.appt %}
     <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center;">
@@ -81,6 +102,9 @@
       <p style="margin:6px 0;">
         <strong>{{ appt.family_member.name }}</strong> with <strong>{{ appt.doctor.name }}</strong><br>
         Date: {{ appt.date }}
+        {% if item.est_visit_time %}
+          • Est. Visit Time: <strong>~{{ item.est_visit_time|date:"h:i A" }}</strong>
+        {% endif %}
       </p>
 
       {% if item.is_today %}
@@ -124,14 +148,14 @@
       {% endif %}
 
       {% if item.report_links %}
-        <div class="row">
+        <div class="row" style="margin-top:8px;">
           {% for rep in item.report_links %}
             <a class="btn btn-sm btn-dark" href="{{ rep.url }}">Download: {{ rep.title }}</a>
           {% endfor %}
         </div>
       {% endif %}
 
-      <div class="row">
+      <div class="row" style="margin-top:10px;">
         {% if appt.status == "booked" or appt.status == "checked_in" %}
           <a class="btn btn-sm btn-dark" href="{% url 'clinics:reschedule' appt.pk %}">Reschedule</a>
           <form method="post" action="{% url 'clinics:cancel_token' appt.pk %}">
@@ -142,18 +166,58 @@
         {% if item.payment %}
           <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt</a>
         {% endif %}
-        {% if appt.status == "completed" and not item.has_feedback %}
-          <a class="btn btn-sm" href="{% url 'clinics:feedback' appt.pk %}">Rate Visit</a>
-        {% endif %}
       </div>
     </div>
     {% endwith %}
   {% empty %}
     <div class="card">
-      <p>No tokens booked yet.</p>
-      <a class="btn" href="{% url 'clinics:book_token' %}">Book Your First Token</a>
+      <p style="margin-top:0;">No active token right now.</p>
+      <a class="btn" href="{% url 'clinics:book_token' %}">Book Your Token</a>
     </div>
   {% endfor %}
+
+  {% if history_items %}
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-top:20px;">
+      <h3 class="section-title" style="margin:0;">
+        Visit History {% if not show_all and total_history_count > 5 %}(Latest 5 of {{ total_history_count }}){% else %}({{ total_history_count }}){% endif %}
+      </h3>
+      {% if has_more_history %}
+        <a class="btn btn-sm btn-dark" href="?show_all=1">View more</a>
+      {% elif show_all and total_history_count > 5 %}
+        <a class="btn btn-sm btn-dark" href="{% url 'clinics:my_tokens' %}">Show latest 5</a>
+      {% endif %}
+    </div>
+
+    {% for item in history_items %}
+      {% with appt=item.appt %}
+      <div class="card" style="margin-top:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="token-num" style="font-size:1.1rem;">#{{ appt.token_number }}</span>
+          <span class="badge badge-{{ appt.status }}">{{ appt.get_status_display }}</span>
+        </div>
+        <p style="margin:6px 0;">
+          <strong>{{ appt.family_member.name }}</strong> with <strong>{{ appt.doctor.name }}</strong><br>
+          Date: {{ appt.date }} • {{ appt.created_at|date:"h:i A" }}
+        </p>
+
+        <div class="row" style="margin-top:8px; flex-wrap:wrap; gap:6px;">
+          {% for rep in item.report_links %}
+            <a class="btn btn-sm btn-dark" href="{{ rep.url }}">Report: {{ rep.title }}</a>
+          {% endfor %}
+          {% if item.payment %}
+            <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt</a>
+          {% endif %}
+          {% if appt.status == "completed" and not item.has_feedback %}
+            <a class="btn btn-sm" href="{% url 'clinics:feedback' appt.pk %}">Rate Visit</a>
+          {% endif %}
+          {% if not item.report_links and not item.payment %}
+            <small style="color:var(--text-muted);">No documents</small>
+          {% endif %}
+        </div>
+      </div>
+      {% endwith %}
+    {% endfor %}
+  {% endif %}
 
   {% if has_active_today %}
     <script>
