@@ -470,6 +470,7 @@ def reception_queue_view(request):
     next_waiting = None
 
     login_url = request.build_absolute_uri(reverse("accounts:patient_login"))
+    my_tokens_login_url = f"{login_url}?next={quote(reverse('clinics:my_tokens'))}"
     if doctor:
         tabs, default_tab = _get_active_session_tabs(clinic, doctor, ref_date=today)
         req_skey = request.GET.get("session_key")
@@ -506,9 +507,10 @@ def reception_queue_view(request):
         for appt in sorted(all_list, key=_queue_sort_key):
             phone = appt.patient_account.phone or ""
             wa_msg = (
-                f"Hello {appt.family_member.name}, your Token #{appt.token_number} at "
-                f"{clinic.name} with {doctor.name} ({appt.session_name}) is {appt.get_status_display()}. "
-                f"Track live queue here: {login_url}"
+                f"Hello {appt.family_member.name},\n"
+                f"Your *Token #{appt.token_number}* at *{clinic.name}* with {doctor.name} "
+                f"({appt.session_name}) is *{appt.get_status_display()}*.\n"
+                f"Track live queue:\n{my_tokens_login_url}"
             )
             wa_link = _whatsapp_url(phone, wa_msg) if phone else ""
 
@@ -517,9 +519,9 @@ def reception_queue_view(request):
             if report_links:
                 report_titles = ", ".join(r["title"] for r in report_links)
                 rep_msg = (
-                    f"Hello {appt.family_member.name}, your report ({report_titles}) from "
-                    f"{clinic.name} (Token #{appt.token_number}) is ready. "
-                    f"Log in to view/download: {login_url}"
+                    f"Hello {appt.family_member.name},\n"
+                    f"Your *{report_titles}* report from *{clinic.name}* (Token #{appt.token_number}) is ready.\n"
+                    f"Log in to view or download it securely:\n{my_tokens_login_url}"
                 )
                 report_wa = _whatsapp_url(phone, rep_msg)
 
@@ -527,9 +529,10 @@ def reception_queue_view(request):
             visit = getattr(appt, "visit", None)
             if phone and visit and visit.follow_up_date:
                 fu_msg = (
-                    f"Reminder from {clinic.name}: {appt.family_member.name}'s follow-up "
-                    f"with {doctor.name} is on {visit.follow_up_date.strftime('%b %d, %Y')}. "
-                    f"Book token: {login_url}"
+                    f"Reminder from *{clinic.name}*:\n"
+                    f"{appt.family_member.name}'s follow-up with {doctor.name} is on "
+                    f"*{visit.follow_up_date.strftime('%b %d, %Y')}*.\n"
+                    f"Book token:\n{login_url}"
                 )
                 followup_wa = _whatsapp_url(phone, fu_msg)
 
