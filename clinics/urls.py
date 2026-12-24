@@ -1,9 +1,16 @@
+from django.http import HttpResponse
 from django.urls import path
 from . import views
 
 app_name = "clinics"
 
+
+def health_check_view(request):
+    return HttpResponse("ok", content_type="text/plain", status=200)
+
+
 urlpatterns = [
+    path("health/", health_check_view, name="health"),
     path("book/", views.book_token_view, name="book_token"),
     path("my-tokens/", views.my_tokens_view, name="my_tokens"),
     path("family/add/", views.add_family_view, name="add_family"),
