@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}Payment Collection Report - {{ clinic.name|default:"City Clinic" }}{% endblock %}
+{% block content %}
+  <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
+    <div>
+      <h2 style="margin:0;">Payment Collection Report</h2>
+      <small style="color:var(--text-muted);">
+        {% if is_doctor_only and selected_doctor %}
+          Showing collections for {{ selected_doctor.name }}
+        {% elif selected_doctor %}
+          Filtered by {{ selected_doctor.name }}
+        {% else %}
+          All doctors
+        {% endif %}
+        &bull; {{ start_date }} to {{ end_date }}
+      </small>
+    </div>
+    <a
+      class="btn btn-sm"
+      href="?start_date={{ start_date }}&end_date={{ end_date }}{% if selected_doctor and not is_doctor_only %}&doctor={{ selected_doctor.pk }}{% endif %}{% if mode %}&mode={{ mode }}{% endif %}&export=csv"
+    >
+      Export CSV
+    </a>
+  </div>
+
+  <!-- Filters -->
+  <form method="get" class="card" style="margin-bottom:12px; display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end;">
+    {% if not is_doctor_only %}
+      <div>
+        <label style="display:block; font-size:0.85rem; color:var(--text-muted); margin-bottom:4px;">Doctor</label>
+        <select name="doctor" style="padding:8px 10px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text);">
+          <option value="">All Doctors</option>
+          {% for doc in doctors %}
+            <option value="{{ doc.pk }}" {% if selected_doctor and doc.pk == selected_doctor.pk %}selected{% endif %}>{{ doc.name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    {% endif %}
+    <div>
+      <label style="display:block; font-size:0.85rem; color:var(--text-muted); margin-bottom:4px;">From Date</label>
+      <input type="date" name="start_date" value="{{ start_date }}" style="padding:7px 10px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text);">
+    </div>
+    <div>
+      <label style="display:block; font-size:0.85rem; color:var(--text-muted); margin-bottom:4px;">To Date</label>
+      <input type="date" name="end_date" value="{{ end_date }}" style="padding:7px 10px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text);">
+    </div>
+    <div>
+      <label style="display:block; font-size:0.85rem; color:var(--text-muted); margin-bottom:4px;">Mode</label>
+      <select name="mode" style="padding:8px 10px; border-radius:6px; border:1px solid var(--border); background:var(--surface); color:var(--text);">
+        <option value="" {% if not mode %}selected{% endif %}>All Modes</option>
+        <option value="cash" {% if mode == "cash" %}selected{% endif %}>Cash</option>
+        <option value="upi" {% if mode == "upi" %}selected{% endif %}>UPI</option>
+      </select>
+    </div>
+    <button type="submit" class="btn btn-sm">Generate Report</button>
+    <a class="btn btn-sm btn-dark" href="{% url 'clinics:payment_report' %}">Reset</a>
+  </form>
+
+  <!-- Summary Cards -->
+  <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:10px; margin-bottom:14px;">
+    <div class="card" style="margin:0; padding:12px; text-align:center;">
+      <small style="color:var(--text-muted);">RECEIPTS</small>
+      <div style="font-size:1.35rem; font-weight:700; margin-top:2px;">{{ summary.count }}</div>
+    </div>
+    <div class="card" style="margin:0; padding:12px; text-align:center;">
+      <small style="color:var(--text-muted);">GROSS COLLECTED</small>
+      <div style="font-size:1.35rem; font-weight:700; margin-top:2px;">₹{{ summary.gross }}</div>
+    </div>
+    <div class="card" style="margin:0; padding:12px; text-align:center;">
+      <small style="color:var(--text-muted);">REFUNDED</small>
+      <div style="font-size:1.35rem; font-weight:700; margin-top:2px; color:var(--danger-text);">₹{{ summary.refunded }}</div>
+    </div>
+    <div class="card" style="margin:0; padding:12px; text-align:center;">
+      <small style="color:var(--text-muted);">NET COLLECTED</small>
+      <div style="font-size:1.35rem; font-weight:700; margin-top:2px; color:var(--success-text);">₹{{ summary.net }}</div>
+      <small style="color:var(--text-muted);">Cash: ₹{{ summary.cash_net }} &bull; UPI: ₹{{ summary.upi_net }}</small>
+    </div>
+  </div>
+
+  <!-- Table -->
+  <div class="card" style="overflow-x:auto;">
+    {% if payments %}
+      <table style="width:100%; border-collapse:collapse; font-size:0.92rem;">
+        <thead>
+          <tr style="border-bottom:1px solid var(--border); text-align:left;">
+            <th style="padding:8px;">Date</th>
+            <th style="padding:8px;">Receipt</th>
+            <th style="padding:8px;">Doctor</th>
+            <th style="padding:8px;">Token / Patient</th>
+            <th style="padding:8px;">Amount</th>
+            <th style="padding:8px;">Mode</th>
+            <th style="padding:8px;">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in payments %}
+            <tr style="border-bottom:1px solid var(--border);">
+              <td style="padding:8px;">{{ p.appointment.session_date }}</td>
+              <td style="padding:8px;">
+                <a href="{% url 'clinics:receipt' p.pk %}">{{ p.receipt_number }}</a>
+              </td>
+              <td style="padding:8px;">{{ p.appointment.doctor.name }}</td>
+              <td style="padding:8px;">#{{ p.appointment.token_number }} {{ p.appointment.family_member.name }}</td>
+              <td style="padding:8px; font-weight:600;">₹{{ p.amount }}</td>
+              <td style="padding:8px;">{{ p.get_mode_display }}</td>
+              <td style="padding:8px;">
+                {% if p.refunded_at %}
+                  <span class="badge badge-refunded">Refunded (₹{{ p.refunded_amount }})</span>
+                {% else %}
+                  <span class="badge badge-completed">Paid</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <p style="margin:0; color:var(--text-muted);">No payments found for the selected filters.</p>
+    {% endif %}
+  </div>
+{% endblock %}

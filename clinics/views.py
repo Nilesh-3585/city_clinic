@@ -1365,3 +1365,158 @@ def qr_poster_view(request):
             "qr_image_url": qr_image_url,
         },
     )
+
+
+# ---------------- PAYMENT COLLECTION REPORT (DOCTOR + DATE RANGE) ---------------- #
+
+@staff_required([User.ROLE_ADMIN, User.ROLE_RECEPTIONIST, User.ROLE_DOCTOR])
+def payment_report_view(request):
+    clinic = Clinic.objects.filter(is_active=True).first()
+    today = timezone.localdate()
+    is_doctor_only = (
+        not request.user.is_superuser
+        and request.user.role == User.ROLE_DOCTOR
+    )
+
+    doctors = (
+        list(Doctor.objects.filter(clinic=clinic, is_active=True).order_by("name"))
+        if clinic
+        else []
+    )
+
+    locked_doctor = None
+    selected_doctor = None
+    if is_doctor_only:
+        locked_doctor = Doctor.objects.filter(clinic=clinic, user=request.user).first()
+        selected_doctor = locked_doctor
+    else:
+        req_doc_id = request.GET.get("doctor", "").strip()
+        if req_doc_id:
+            selected_doctor = next((d for d in doctors if str(d.pk) == req_doc_id), None)
+
+    start_str = request.GET.get("start_date", "").strip()
+    end_str = request.GET.get("end_date", "").strip()
+    mode = request.GET.get("mode", "").strip().lower()
+    if mode not in ("cash", "upi"):
+        mode = ""
+
+    try:
+        start_date = date.fromisoformat(start_str) if start_str else today
+    except ValueError:
+        start_date = today
+
+    try:
+        end_date = date.fromisoformat(end_str) if end_str else today
+    except ValueError:
+        end_date = today
+
+    if end_date < start_date:
+        start_date, end_date = end_date, start_date
+
+    qs = (
+        Payment.objects.filter(
+            appointment__clinic=clinic,
+            appointment__session_date__gte=start_date,
+            appointment__session_date__lte=end_date,
+        )
+        .select_related(
+            "appointment",
+            "appointment__doctor",
+            "appointment__family_member",
+            "recorded_by",
+        )
+        .order_by("-appointment__session_date", "-created_at")
+        if clinic
+        else Payment.objects.none()
+    )
+
+    if is_doctor_only:
+        if locked_doctor:
+            qs = qs.filter(appointment__doctor=locked_doctor)
+        else:
+            qs = qs.none()
+    elif selected_doctor:
+        qs = qs.filter(appointment__doctor=selected_doctor)
+
+    if mode:
+        qs = qs.filter(mode=mode)
+
+    payments = list(qs)
+
+    gross_total = sum(p.amount for p in payments)
+    cash_gross = sum(p.amount for p in payments if p.mode == "cash")
+    upi_gross = sum(p.amount for p in payments if p.mode == "upi")
+
+    refunded_total = sum(p.refunded_amount or 0 for p in payments if p.refunded_at)
+    cash_refund = sum(
+        p.refunded_amount or 0 for p in payments if p.refunded_at and p.refund_mode == "cash"
+    )
+    upi_refund = sum(
+        p.refunded_amount or 0 for p in payments if p.refunded_at and p.refund_mode == "upi"
+    )
+
+    net_total = gross_total - refunded_total
+    cash_net = cash_gross - cash_refund
+    upi_net = upi_gross - upi_refund
+
+    if request.GET.get("export") == "csv":
+        doc_slug = selected_doctor.name.replace(" ", "_") if selected_doctor else "all_doctors"
+        response = HttpResponse(content_type="text/csv")
+        response["Content-Disposition"] = (
+            f'attachment; filename="payment_report_{doc_slug}_{start_date}_{end_date}.csv"'
+        )
+        writer = csv.writer(response)
+        writer.writerow([
+            "Date",
+            "Receipt No",
+            "Doctor",
+            "Token",
+            "Patient",
+            "Amount (INR)",
+            "Mode",
+            "Status",
+            "Refunded (INR)",
+            "Refund Mode",
+            "Refund Ref",
+            "Recorded By",
+        ])
+        for p in payments:
+            appt = p.appointment
+            writer.writerow([
+                appt.session_date,
+                p.receipt_number,
+                appt.doctor.name,
+                appt.token_number,
+                appt.family_member.name,
+                p.amount,
+                p.get_mode_display(),
+                "Refunded" if p.refunded_at else "Paid",
+                p.refunded_amount if p.refunded_at else "",
+                p.get_refund_mode_display() if p.refunded_at else "",
+                p.refund_reference if p.refunded_at else "",
+                p.recorded_by.username if p.recorded_by else "",
+            ])
+        return response
+
+    return render(
+        request,
+        "clinics/payment_report.html",
+        {
+            "clinic": clinic,
+            "doctors": doctors,
+            "selected_doctor": selected_doctor,
+            "is_doctor_only": is_doctor_only,
+            "start_date": start_date.isoformat(),
+            "end_date": end_date.isoformat(),
+            "mode": mode,
+            "payments": payments,
+            "summary": {
+                "count": len(payments),
+                "gross": gross_total,
+                "refunded": refunded_total,
+                "net": net_total,
+                "cash_net": cash_net,
+                "upi_net": upi_net,
+            },
+        },
+    )

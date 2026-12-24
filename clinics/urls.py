@@ -29,6 +29,7 @@ urlpatterns = [
     path("payments/record/<str:pk>/", views.record_payment_view, name="record_payment"),
     path("payments/<str:pk>/refund/", views.mark_refunded_view, name="mark_refunded"),
     path("payments/receipt/<str:pk>/", views.receipt_view, name="receipt"),
+    path("payments/report/", views.payment_report_view, name="payment_report"),
     # Stage 5: Admin Dashboard, CSV, TV Display & QR Poster
     path("admin-dashboard/", views.admin_dashboard_view, name="admin_dashboard"),
     path("admin-dashboard/export-csv/", views.export_csv_view, name="export_csv"),
