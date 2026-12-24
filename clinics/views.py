@@ -1425,7 +1425,7 @@ def payment_report_view(request):
             "appointment__family_member",
             "recorded_by",
         )
-        .order_by("-appointment__session_date", "-created_at")
+        .order_by("-appointment__session_date", "-paid_at")
         if clinic
         else Payment.objects.none()
     )
