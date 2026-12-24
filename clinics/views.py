@@ -147,7 +147,6 @@ def book_token_view(request):
     today = timezone.localdate()
     max_date = today + timedelta(days=14)
 
-    # Resolve selected doctor and date for GET/POST
     req_doctor_id = request.POST.get("doctor_id") or request.GET.get("doctor_id")
     selected_doctor = (
         next((d for d in doctors if str(d.pk) == str(req_doctor_id)), None)
@@ -458,6 +457,10 @@ def reception_queue_view(request):
         else (doctors[0] if doctors else None)
     )
 
+    active_filter = request.GET.get("filter", "").strip().lower()
+    if active_filter not in ("waiting", "completed", "cancelled", "paid"):
+        active_filter = ""
+
     tabs = []
     selected_tab = None
     queue_items = []
@@ -589,6 +592,33 @@ def reception_queue_view(request):
         1 for x in done_items if x["appt"].status in (Appointment.STATUS_CANCELLED, Appointment.STATUS_NO_SHOW)
     )
 
+    filter_label = ""
+    filtered_items = []
+    if active_filter == "waiting":
+        filter_label = "Waiting"
+        filtered_items = [
+            x for x in active_items
+            if x["appt"].status in (Appointment.STATUS_BOOKED, Appointment.STATUS_CHECKED_IN)
+        ]
+    elif active_filter == "completed":
+        filter_label = "Completed"
+        filtered_items = [
+            x for x in done_items
+            if x["appt"].status == Appointment.STATUS_COMPLETED
+        ]
+    elif active_filter == "cancelled":
+        filter_label = "Cancelled / No Show"
+        filtered_items = [
+            x for x in done_items
+            if x["appt"].status in (Appointment.STATUS_CANCELLED, Appointment.STATUS_NO_SHOW)
+        ]
+    elif active_filter == "paid":
+        filter_label = "Paid / Collected"
+        filtered_items = [
+            x for x in queue_items
+            if x["payment"] is not None
+        ]
+
     return render(
         request,
         "clinics/reception_queue.html",
@@ -604,6 +634,9 @@ def reception_queue_view(request):
             "queue_items": queue_items,
             "active_items": active_items,
             "done_items": done_items,
+            "active_filter": active_filter,
+            "filter_label": filter_label,
+            "filtered_items": filtered_items,
             "summary": {
                 "waiting": waiting_count,
                 "completed": completed_count,
@@ -694,7 +727,6 @@ def walkin_book_view(request):
             "priority_reason": priority_reason,
         }
 
-        # Idempotency guard: ignore duplicate POSTs with the same submission token
         if submission_token and submission_token in used_tokens:
             messages.info(
                 request,
@@ -733,7 +765,6 @@ def walkin_book_view(request):
                 },
             )
 
-        # Duplicate check across ALL doctors in the last 15 minutes
         if not confirm_duplicate:
             cutoff = timezone.now() - timedelta(minutes=15)
             recent_dups = list(
@@ -831,7 +862,6 @@ def walkin_book_view(request):
             appt.status = Appointment.STATUS_CHECKED_IN
             appt.save(update_fields=["status"])
 
-            # Mark submission_token as consumed (keep last 20 tokens in session)
             if submission_token:
                 updated_tokens = (used_tokens + [submission_token])[-20:]
                 request.session["used_walkin_tokens"] = updated_tokens
