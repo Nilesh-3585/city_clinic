@@ -2,6 +2,21 @@
 {% block title %}Reception Queue - {{ clinic.name|default:"City Clinic" }}{% endblock %}
 {% block content %}
   <style>
+    .summary-link {
+      display: block;
+      text-decoration: none;
+      color: inherit;
+      cursor: pointer;
+      transition: border-color 0.15s ease, transform 0.12s ease;
+    }
+    .summary-link:hover {
+      border-color: var(--primary);
+      transform: translateY(-1px);
+    }
+    .summary-link.active {
+      border: 2px solid var(--primary);
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+    }
     .queue-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
@@ -109,32 +124,52 @@
   <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:12px;">
     <div>
       <h2 style="margin:0;">Reception Queue</h2>
-      <small style="color:var(--text-muted);">{{ today }} • Auto-refreshes every 15s <span id="refreshState">(Live)</span></small>
+      <small style="color:var(--text-muted);">{{ today }} &bull; Auto-refreshes every 15s <span id="refreshState">(Live)</span></small>
     </div>
     <a class="btn btn-sm" href="{% url 'clinics:walkin_book' %}">+ Add Walk-In</a>
   </div>
 
-  <!-- Summary Row -->
+  <!-- Clickable Summary Row -->
   <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(120px, 1fr)); gap:10px; margin-bottom:12px;">
-    <div class="card" style="margin:0; padding:12px; text-align:center;">
+    <a
+      class="card summary-link {% if active_filter == 'waiting' %}active{% endif %}"
+      style="margin:0; padding:12px; text-align:center;"
+      href="?{% if doctor %}doctor={{ doctor.pk }}{% endif %}{% if active_filter != 'waiting' %}{% if doctor %}&{% endif %}filter=waiting{% endif %}"
+      title="Show waiting patients"
+    >
       <small style="color:var(--text-muted);">WAITING</small>
       <div style="font-size:1.4rem; font-weight:700; margin-top:2px;">{{ summary.waiting|default:0 }}</div>
-    </div>
-    <div class="card" style="margin:0; padding:12px; text-align:center;">
+    </a>
+    <a
+      class="card summary-link {% if active_filter == 'completed' %}active{% endif %}"
+      style="margin:0; padding:12px; text-align:center;"
+      href="?{% if doctor %}doctor={{ doctor.pk }}{% endif %}{% if active_filter != 'completed' %}{% if doctor %}&{% endif %}filter=completed{% endif %}"
+      title="Show completed patients"
+    >
       <small style="color:var(--text-muted);">COMPLETED</small>
       <div style="font-size:1.4rem; font-weight:700; margin-top:2px; color:var(--success-text);">{{ summary.completed|default:0 }}</div>
-    </div>
-    <div class="card" style="margin:0; padding:12px; text-align:center;">
+    </a>
+    <a
+      class="card summary-link {% if active_filter == 'cancelled' %}active{% endif %}"
+      style="margin:0; padding:12px; text-align:center;"
+      href="?{% if doctor %}doctor={{ doctor.pk }}{% endif %}{% if active_filter != 'cancelled' %}{% if doctor %}&{% endif %}filter=cancelled{% endif %}"
+      title="Show cancelled and no-show patients"
+    >
       <small style="color:var(--text-muted);">CANCELLED / NO SHOW</small>
       <div style="font-size:1.4rem; font-weight:700; margin-top:2px; color:var(--danger-text);">{{ summary.cancelled|default:0 }}</div>
-    </div>
-    <div class="card" style="margin:0; padding:12px; text-align:center;">
+    </a>
+    <a
+      class="card summary-link {% if active_filter == 'paid' %}active{% endif %}"
+      style="margin:0; padding:12px; text-align:center;"
+      href="?{% if doctor %}doctor={{ doctor.pk }}{% endif %}{% if active_filter != 'paid' %}{% if doctor %}&{% endif %}filter=paid{% endif %}"
+      title="Show paid and refunded receipts"
+    >
       <small style="color:var(--text-muted);">NET COLLECTED</small>
       <div style="font-size:1.4rem; font-weight:700; margin-top:2px;">₹{{ summary.collected|default:0 }}</div>
       {% if summary.refunded_today %}
         <small style="color:var(--danger-text);">Refunded today: ₹{{ summary.refunded_today }}</small>
       {% endif %}
-    </div>
+    </a>
   </div>
 
   <!-- Search + Doctor Filter -->
@@ -147,155 +182,26 @@
         aria-label="Search queue"
         oninput="onSearchInput(this.value)"
       >
-      <button type="button" id="searchClearBtn" class="search-clear" aria-label="Clear search" onclick="clearSearch()">×</button>
+      <button type="button" id="searchClearBtn" class="search-clear" aria-label="Clear search" onclick="clearSearch()">&times;</button>
     </div>
     {% if doctors %}
       <div class="row" style="margin:0;">
         {% for doc in doctors %}
-          <a class="btn btn-sm {% if doctor and doc.pk == doctor.pk %}{% else %}btn-dark{% endif %}" href="?doctor={{ doc.pk }}">{{ doc.name }}</a>
+          <a class="btn btn-sm {% if doctor and doc.pk == doctor.pk %}{% else %}btn-dark{% endif %}" href="?doctor={{ doc.pk }}{% if active_filter %}&filter={{ active_filter }}{% endif %}">{{ doc.name }}</a>
         {% endfor %}
       </div>
     {% endif %}
   </div>
 
-  <!-- Now Calling Card with Call Next -->
-  <div class="card" style="margin-bottom:12px;">
-    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-      <div>
-        <small style="color:var(--text-muted);">NOW CALLING</small>
-        <div class="token-num">
-          {% if current_called %}#{{ current_called.token_number }}{% else %}--{% endif %}
-        </div>
-      </div>
-      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-        <div style="text-align:right;">
-          {% if current_called %}
-            <strong>{{ current_called.family_member.name }}</strong><br>
-            <span class="badge badge-called">In Cabin</span>
-          {% else %}
-            <span style="color:var(--text-muted);">No patient called yet</span>
-          {% endif %}
-        </div>
-        {% if next_waiting %}
-          <form method="post" action="{% url 'clinics:queue_action' next_waiting.pk 'call' %}">
-            {% csrf_token %}
-            <button class="btn btn-sm" type="submit">Call Next (#{{ next_waiting.token_number }})</button>
-          </form>
-        {% endif %}
-      </div>
+  {% if active_filter %}
+    <div class="row" style="justify-content:space-between; align-items:center; margin-bottom:10px;">
+      <strong>Showing: {{ filter_label }} ({{ filtered_items|length }})</strong>
+      <a class="btn btn-sm btn-dark" href="?{% if doctor %}doctor={{ doctor.pk }}{% endif %}">Clear Filter</a>
     </div>
-  </div>
 
-  <!-- Active Patients First -->
-  {% if active_items %}
-    <div class="queue-grid">
-      {% for item in active_items %}
-        {% with appt=item.appt %}
-        <div
-          class="card queue-card {% if appt.priority == 'emergency' %}emergency-card{% endif %}"
-          data-search="{{ appt.token_number }} {{ appt.family_member.name|lower }} {{ appt.reason_for_visit|default:''|lower }} {{ appt.priority_reason|default:''|lower }} {{ appt.doctor.name|lower }}"
-        >
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
-              <span class="token-num" style="font-size:1.35rem;">#{{ appt.token_number }}</span>
-              {% if appt.priority == "emergency" %}
-                <span class="badge badge-emergency">EMERGENCY</span>
-              {% elif appt.priority == "senior" %}
-                <span class="badge badge-senior">Senior Citizen</span>
-              {% elif appt.priority != "normal" %}
-                <span class="badge badge-cancelled">{{ appt.get_priority_display }}</span>
-              {% endif %}
-              {% if appt.is_walkin %}
-                <span class="badge">Walk-in</span>
-              {% endif %}
-            </div>
-            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
-              {% if item.payment %}
-                <span class="badge badge-completed">Paid</span>
-              {% else %}
-                <span class="badge badge-booked">Unpaid</span>
-              {% endif %}
-              <span class="badge badge-{{ appt.status }}">{{ appt.get_status_display }}</span>
-            </div>
-          </div>
-
-          <p style="margin:6px 0 8px;">
-            <strong>{{ appt.family_member.name }}</strong> ({{ appt.family_member.age }}y, {{ appt.family_member.gender }})
-            <br><small style="color:var(--text-muted);">Doctor: {{ appt.doctor.name }}</small>
-            {% if appt.reason_for_visit %}<br><small style="color:var(--text-muted);">Reason: {{ appt.reason_for_visit }}</small>{% endif %}
-            {% if appt.priority_reason %}
-              <br><small style="color:{% if appt.priority == 'emergency' %}#f87171; font-weight:600{% else %}var(--danger-text){% endif %};">
-                {% if appt.priority == "emergency" %}Alert:{% else %}Priority reason:{% endif %} {{ appt.priority_reason }}
-              </small>
-            {% endif %}
-          </p>
-
-          {% if item.report_links %}
-            <div style="margin-bottom:8px;">
-              <small style="color:var(--text-muted);">Reports ({{ item.report_links|length }}):</small>
-              <div class="row" style="margin-top:4px;">
-                {% for rep in item.report_links %}
-                  <a class="btn btn-sm btn-dark" href="{{ rep.url }}">{{ rep.title }}</a>
-                {% endfor %}
-              </div>
-            </div>
-          {% endif %}
-
-          <div class="row">
-            {% if appt.status == "booked" %}
-              <form method="post" action="{% url 'clinics:queue_action' appt.pk 'check_in' %}">{% csrf_token %}<button class="btn btn-sm btn-dark">Check In</button></form>
-            {% endif %}
-            {% if appt.status == "booked" or appt.status == "checked_in" %}
-              <form method="post" action="{% url 'clinics:queue_action' appt.pk 'call' %}">{% csrf_token %}<button class="btn btn-sm">Call</button></form>
-              <form method="post" action="{% url 'clinics:queue_action' appt.pk 'skip' %}">{% csrf_token %}<button class="btn btn-sm btn-dark">Skip</button></form>
-            {% endif %}
-            {% if appt.status == "called" %}
-              <form method="post" action="{% url 'clinics:queue_action' appt.pk 'complete' %}">{% csrf_token %}<button class="btn btn-sm">Complete</button></form>
-            {% endif %}
-            {% if appt.status == "skipped" %}
-              <form method="post" action="{% url 'clinics:queue_action' appt.pk 'recall' %}">{% csrf_token %}<button class="btn btn-sm">Recall</button></form>
-            {% endif %}
-            {% if appt.status != "completed" %}
-              <form method="post" action="{% url 'clinics:queue_action' appt.pk 'no_show' %}" onsubmit="return confirm('Mark Token #{{ appt.token_number }} as No Show?');">{% csrf_token %}<button class="btn btn-sm btn-danger">No Show</button></form>
-            {% endif %}
-          </div>
-
-          <div class="row" style="margin-top:8px;">
-            <a class="btn btn-sm btn-dark" href="{% url 'clinics:upload_report' appt.pk %}">Upload Report</a>
-            {% if item.payment %}
-              <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt (₹{{ item.payment.amount }})</a>
-            {% else %}
-              <a class="btn btn-sm btn-dark" href="{% url 'clinics:record_payment' appt.pk %}">Pay / Receipt</a>
-            {% endif %}
-            {% if item.report_wa %}
-              <a class="btn btn-sm" style="background:#16a34a; color:#ffffff !important; display:inline-flex; align-items:center; gap:6px;" href="{{ item.report_wa }}" target="_blank" rel="noopener">
-                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.5 0 .16 5.34.16 11.9c0 2.1.55 4.15 1.59 5.96L0 24l6.31-1.66a11.85 11.85 0 0 0 5.75 1.47h.01c6.56 0 11.9-5.34 11.9-11.9 0-3.18-1.24-6.17-3.45-8.43ZM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.74.98 1-3.65-.24-.37a9.85 9.85 0 0 1-1.51-5.27c0-5.45 4.44-9.89 9.9-9.89 2.64 0 5.13 1.03 7 2.9a9.83 9.83 0 0 1 2.89 7c0 5.45-4.44 9.89-9.9 9.89Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.16-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.39-1.47-.88-.79-1.48-1.76-1.65-2.06-.17-.3-.02-.46.13-.6.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.07-.15-.67-1.61-.92-2.21-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48 0 1.46 1.07 2.88 1.21 3.08.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.41-.07-.12-.27-.2-.57-.35Z"/>
-                </svg>
-                Send Report WA
-              </a>
-            {% endif %}
-            {% if item.wa_link %}
-              <a class="btn btn-sm btn-dark" href="{{ item.wa_link }}" target="_blank" rel="noopener">WhatsApp</a>
-            {% endif %}
-            {% if item.followup_wa %}
-              <a class="btn btn-sm btn-dark" href="{{ item.followup_wa }}" target="_blank" rel="noopener">Follow-up WA</a>
-            {% endif %}
-          </div>
-        </div>
-        {% endwith %}
-      {% endfor %}
-    </div>
-  {% else %}
-    <div class="card"><p style="margin:0; color:var(--text-muted);">No active patients waiting right now.</p></div>
-  {% endif %}
-
-  <!-- Collapsible Done Today Section (persists open/closed across auto-refresh) -->
-  {% if done_items %}
-    <details id="doneTodayDetails" class="card" style="margin-top:16px;">
-      <summary>Done today ({{ done_items|length }})</summary>
-      <div class="queue-grid" style="margin-top:12px;">
-        {% for item in done_items %}
+    {% if filtered_items %}
+      <div class="queue-grid">
+        {% for item in filtered_items %}
           {% with appt=item.appt %}
           <div
             class="card queue-card {% if appt.priority == 'emergency' %}emergency-card{% endif %}"
@@ -303,7 +209,7 @@
           >
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
               <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
-                <span class="token-num" style="font-size:1.15rem;">#{{ appt.token_number }}</span>
+                <span class="token-num" style="font-size:1.25rem;">#{{ appt.token_number }}</span>
                 {% if appt.priority == "emergency" %}
                   <span class="badge badge-emergency">EMERGENCY</span>
                 {% elif appt.priority == "senior" %}
@@ -315,7 +221,7 @@
                   <span class="badge">Walk-in</span>
                 {% endif %}
               </div>
-              <div style="display:flex; align-items:center; gap:6px;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
                 {% if appt.status == "cancelled" or appt.status == "no_show" %}
                   {% if item.payment %}
                     {% if item.payment.refunded_at %}
@@ -334,62 +240,272 @@
                 <span class="badge badge-{{ appt.status }}">{{ appt.get_status_display }}</span>
               </div>
             </div>
-            <p style="margin:6px 0;">
+
+            <p style="margin:6px 0 8px;">
               <strong>{{ appt.family_member.name }}</strong> ({{ appt.family_member.age }}y, {{ appt.family_member.gender }})
               <br><small style="color:var(--text-muted);">Doctor: {{ appt.doctor.name }}</small>
               {% if appt.reason_for_visit %}<br><small style="color:var(--text-muted);">Reason: {{ appt.reason_for_visit }}</small>{% endif %}
               {% if appt.priority_reason %}<br><small style="color:var(--danger-text);">Priority reason: {{ appt.priority_reason }}</small>{% endif %}
             </p>
-            {% if item.report_links %}
-              <div class="row" style="margin-top:4px;">
-                {% for rep in item.report_links %}
-                  <a class="btn btn-sm btn-dark" href="{{ rep.url }}">{{ rep.title }}</a>
-                {% endfor %}
-              </div>
-            {% endif %}
 
-            {% if appt.status == "cancelled" or appt.status == "no_show" %}
+            <div class="row" style="margin-top:6px; align-items:center;">
               {% if item.payment %}
-                <div class="row" style="margin-top:6px; align-items:center;">
-                  <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt (₹{{ item.payment.amount }})</a>
-                  {% if not item.payment.refunded_at %}
-                    <form method="post" action="{% url 'clinics:mark_refunded' item.payment.pk %}" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;" onsubmit="return confirm('Mark ₹{{ item.payment.amount }} for Token #{{ appt.token_number }} as refunded?');">
-                      {% csrf_token %}
-                      <select name="refund_mode" style="width:auto; padding:6px 8px; font-size:0.85rem;">
-                        <option value="cash">Cash</option>
-                        <option value="upi">UPI</option>
-                      </select>
-                      <input type="text" name="refund_reference" placeholder="UPI ref (optional)" style="width:140px; padding:6px 8px; font-size:0.85rem;">
-                      <button type="submit" class="btn btn-sm btn-danger">Mark Refunded</button>
-                    </form>
-                  {% else %}
-                    <small style="color:var(--text-muted);">Refunded ₹{{ item.payment.refunded_amount }} ({{ item.payment.get_refund_mode_display }}){% if item.payment.refund_reference %} • Ref: {{ item.payment.refund_reference }}{% endif %}</small>
-                  {% endif %}
-                </div>
+                <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt (₹{{ item.payment.amount }})</a>
+                {% if item.payment.refunded_at %}
+                  <small style="color:var(--text-muted);">Refunded ₹{{ item.payment.refunded_amount }} ({{ item.payment.get_refund_mode_display }})</small>
+                {% endif %}
+              {% else %}
+                <a class="btn btn-sm btn-dark" href="{% url 'clinics:record_payment' appt.pk %}">Pay / Receipt</a>
               {% endif %}
-            {% else %}
-              <div class="row" style="margin-top:6px;">
-                <a class="btn btn-sm btn-dark" href="{% url 'clinics:upload_report' appt.pk %}">Upload Report</a>
-                {% if item.payment %}
-                  <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt (₹{{ item.payment.amount }})</a>
-                {% else %}
-                  <a class="btn btn-sm btn-dark" href="{% url 'clinics:record_payment' appt.pk %}">Pay / Receipt</a>
-                {% endif %}
-                {% if item.report_wa %}
-                  <a class="btn btn-sm" style="background:#16a34a; color:#ffffff !important; display:inline-flex; align-items:center; gap:6px;" href="{{ item.report_wa }}" target="_blank" rel="noopener">
-                    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                      <path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.5 0 .16 5.34.16 11.9c0 2.1.55 4.15 1.59 5.96L0 24l6.31-1.66a11.85 11.85 0 0 0 5.75 1.47h.01c6.56 0 11.9-5.34 11.9-11.9 0-3.18-1.24-6.17-3.45-8.43ZM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.74.98 1-3.65-.24-.37a9.85 9.85 0 0 1-1.51-5.27c0-5.45 4.44-9.89 9.9-9.89 2.64 0 5.13 1.03 7 2.9a9.83 9.83 0 0 1 2.89 7c0 5.45-4.44 9.89-9.9 9.89Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.16-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.39-1.47-.88-.79-1.48-1.76-1.65-2.06-.17-.3-.02-.46.13-.6.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.07-.15-.67-1.61-.92-2.21-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48 0 1.46 1.07 2.88 1.21 3.08.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.41-.07-.12-.27-.2-.57-.35Z"/>
-                    </svg>
-                    Send Report WA
-                  </a>
-                {% endif %}
-              </div>
-            {% endif %}
+              {% if appt.status == "booked" %}
+                <form method="post" action="{% url 'clinics:queue_action' appt.pk 'check_in' %}">{% csrf_token %}<button class="btn btn-sm btn-dark">Check In</button></form>
+              {% endif %}
+              {% if appt.status == "booked" or appt.status == "checked_in" %}
+                <form method="post" action="{% url 'clinics:queue_action' appt.pk 'call' %}">{% csrf_token %}<button class="btn btn-sm">Call</button></form>
+              {% endif %}
+              <a class="btn btn-sm btn-dark" href="{% url 'clinics:upload_report' appt.pk %}">Upload Report</a>
+            </div>
           </div>
           {% endwith %}
         {% endfor %}
       </div>
-    </details>
+    {% else %}
+      <div class="card"><p style="margin:0; color:var(--text-muted);">No records found for {{ filter_label }}.</p></div>
+    {% endif %}
+  {% else %}
+    <!-- Now Calling Card with Call Next -->
+    <div class="card" style="margin-bottom:12px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div>
+          <small style="color:var(--text-muted);">NOW CALLING</small>
+          <div class="token-num">
+            {% if current_called %}#{{ current_called.token_number }}{% else %}--{% endif %}
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+          <div style="text-align:right;">
+            {% if current_called %}
+              <strong>{{ current_called.family_member.name }}</strong><br>
+              <span class="badge badge-called">In Cabin</span>
+            {% else %}
+              <span style="color:var(--text-muted);">No patient called yet</span>
+            {% endif %}
+          </div>
+          {% if next_waiting %}
+            <form method="post" action="{% url 'clinics:queue_action' next_waiting.pk 'call' %}">
+              {% csrf_token %}
+              <button class="btn btn-sm" type="submit">Call Next (#{{ next_waiting.token_number }})</button>
+            </form>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+
+    <!-- Active Patients First -->
+    {% if active_items %}
+      <div class="queue-grid">
+        {% for item in active_items %}
+          {% with appt=item.appt %}
+          <div
+            class="card queue-card {% if appt.priority == 'emergency' %}emergency-card{% endif %}"
+            data-search="{{ appt.token_number }} {{ appt.family_member.name|lower }} {{ appt.reason_for_visit|default:''|lower }} {{ appt.priority_reason|default:''|lower }} {{ appt.doctor.name|lower }}"
+          >
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+              <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                <span class="token-num" style="font-size:1.35rem;">#{{ appt.token_number }}</span>
+                {% if appt.priority == "emergency" %}
+                  <span class="badge badge-emergency">EMERGENCY</span>
+                {% elif appt.priority == "senior" %}
+                  <span class="badge badge-senior">Senior Citizen</span>
+                {% elif appt.priority != "normal" %}
+                  <span class="badge badge-cancelled">{{ appt.get_priority_display }}</span>
+                {% endif %}
+                {% if appt.is_walkin %}
+                  <span class="badge">Walk-in</span>
+                {% endif %}
+              </div>
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end;">
+                {% if item.payment %}
+                  <span class="badge badge-completed">Paid</span>
+                {% else %}
+                  <span class="badge badge-booked">Unpaid</span>
+                {% endif %}
+                <span class="badge badge-{{ appt.status }}">{{ appt.get_status_display }}</span>
+              </div>
+            </div>
+
+            <p style="margin:6px 0 8px;">
+              <strong>{{ appt.family_member.name }}</strong> ({{ appt.family_member.age }}y, {{ appt.family_member.gender }})
+              <br><small style="color:var(--text-muted);">Doctor: {{ appt.doctor.name }}</small>
+              {% if appt.reason_for_visit %}<br><small style="color:var(--text-muted);">Reason: {{ appt.reason_for_visit }}</small>{% endif %}
+              {% if appt.priority_reason %}
+                <br><small style="color:{% if appt.priority == 'emergency' %}#f87171; font-weight:600{% else %}var(--danger-text){% endif %};">
+                  {% if appt.priority == "emergency" %}Alert:{% else %}Priority reason:{% endif %} {{ appt.priority_reason }}
+                </small>
+              {% endif %}
+            </p>
+
+            {% if item.report_links %}
+              <div style="margin-bottom:8px;">
+                <small style="color:var(--text-muted);">Reports ({{ item.report_links|length }}):</small>
+                <div class="row" style="margin-top:4px;">
+                  {% for rep in item.report_links %}
+                    <a class="btn btn-sm btn-dark" href="{{ rep.url }}">{{ rep.title }}</a>
+                  {% endfor %}
+                </div>
+              </div>
+            {% endif %}
+
+            <div class="row">
+              {% if appt.status == "booked" %}
+                <form method="post" action="{% url 'clinics:queue_action' appt.pk 'check_in' %}">{% csrf_token %}<button class="btn btn-sm btn-dark">Check In</button></form>
+              {% endif %}
+              {% if appt.status == "booked" or appt.status == "checked_in" %}
+                <form method="post" action="{% url 'clinics:queue_action' appt.pk 'call' %}">{% csrf_token %}<button class="btn btn-sm">Call</button></form>
+                <form method="post" action="{% url 'clinics:queue_action' appt.pk 'skip' %}">{% csrf_token %}<button class="btn btn-sm btn-dark">Skip</button></form>
+              {% endif %}
+              {% if appt.status == "called" %}
+                <form method="post" action="{% url 'clinics:queue_action' appt.pk 'complete' %}">{% csrf_token %}<button class="btn btn-sm">Complete</button></form>
+              {% endif %}
+              {% if appt.status == "skipped" %}
+                <form method="post" action="{% url 'clinics:queue_action' appt.pk 'recall' %}">{% csrf_token %}<button class="btn btn-sm">Recall</button></form>
+              {% endif %}
+              {% if appt.status != "completed" %}
+                <form method="post" action="{% url 'clinics:queue_action' appt.pk 'no_show' %}" onsubmit="return confirm('Mark Token #{{ appt.token_number }} as No Show?');">{% csrf_token %}<button class="btn btn-sm btn-danger">No Show</button></form>
+              {% endif %}
+            </div>
+
+            <div class="row" style="margin-top:8px;">
+              <a class="btn btn-sm btn-dark" href="{% url 'clinics:upload_report' appt.pk %}">Upload Report</a>
+              {% if item.payment %}
+                <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt (₹{{ item.payment.amount }})</a>
+              {% else %}
+                <a class="btn btn-sm btn-dark" href="{% url 'clinics:record_payment' appt.pk %}">Pay / Receipt</a>
+              {% endif %}
+              {% if item.report_wa %}
+                <a class="btn btn-sm" style="background:#16a34a; color:#ffffff !important; display:inline-flex; align-items:center; gap:6px;" href="{{ item.report_wa }}" target="_blank" rel="noopener">
+                  <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.5 0 .16 5.34.16 11.9c0 2.1.55 4.15 1.59 5.96L0 24l6.31-1.66a11.85 11.85 0 0 0 5.75 1.47h.01c6.56 0 11.9-5.34 11.9-11.9 0-3.18-1.24-6.17-3.45-8.43ZM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.74.98 1-3.65-.24-.37a9.85 9.85 0 0 1-1.51-5.27c0-5.45 4.44-9.89 9.9-9.89 2.64 0 5.13 1.03 7 2.9a9.83 9.83 0 0 1 2.89 7c0 5.45-4.44 9.89-9.9 9.89Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.16-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.39-1.47-.88-.79-1.48-1.76-1.65-2.06-.17-.3-.02-.46.13-.6.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.07-.15-.67-1.61-.92-2.21-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48 0 1.46 1.07 2.88 1.21 3.08.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.41-.07-.12-.27-.2-.57-.35Z"/>
+                  </svg>
+                  Send Report WA
+                </a>
+              {% endif %}
+              {% if item.wa_link %}
+                <a class="btn btn-sm btn-dark" href="{{ item.wa_link }}" target="_blank" rel="noopener">WhatsApp</a>
+              {% endif %}
+              {% if item.followup_wa %}
+                <a class="btn btn-sm btn-dark" href="{{ item.followup_wa }}" target="_blank" rel="noopener">Follow-up WA</a>
+              {% endif %}
+            </div>
+          </div>
+          {% endwith %}
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="card"><p style="margin:0; color:var(--text-muted);">No active patients waiting right now.</p></div>
+    {% endif %}
+
+    <!-- Collapsible Done Today Section (persists open/closed across auto-refresh) -->
+    {% if done_items %}
+      <details id="doneTodayDetails" class="card" style="margin-top:16px;">
+        <summary>Done today ({{ done_items|length }})</summary>
+        <div class="queue-grid" style="margin-top:12px;">
+          {% for item in done_items %}
+            {% with appt=item.appt %}
+            <div
+              class="card queue-card {% if appt.priority == 'emergency' %}emergency-card{% endif %}"
+              data-search="{{ appt.token_number }} {{ appt.family_member.name|lower }} {{ appt.reason_for_visit|default:''|lower }} {{ appt.priority_reason|default:''|lower }} {{ appt.doctor.name|lower }}"
+            >
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                  <span class="token-num" style="font-size:1.15rem;">#{{ appt.token_number }}</span>
+                  {% if appt.priority == "emergency" %}
+                    <span class="badge badge-emergency">EMERGENCY</span>
+                  {% elif appt.priority == "senior" %}
+                    <span class="badge badge-senior">Senior Citizen</span>
+                  {% elif appt.priority != "normal" %}
+                    <span class="badge badge-cancelled">{{ appt.get_priority_display }}</span>
+                  {% endif %}
+                  {% if appt.is_walkin %}
+                    <span class="badge">Walk-in</span>
+                  {% endif %}
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                  {% if appt.status == "cancelled" or appt.status == "no_show" %}
+                    {% if item.payment %}
+                      {% if item.payment.refunded_at %}
+                        <span class="badge badge-refunded">Refunded</span>
+                      {% else %}
+                        <span class="badge badge-refund">Refund due</span>
+                      {% endif %}
+                    {% endif %}
+                  {% else %}
+                    {% if item.payment %}
+                      <span class="badge badge-completed">Paid</span>
+                    {% else %}
+                      <span class="badge badge-booked">Unpaid</span>
+                    {% endif %}
+                  {% endif %}
+                  <span class="badge badge-{{ appt.status }}">{{ appt.get_status_display }}</span>
+                </div>
+              </div>
+              <p style="margin:6px 0;">
+                <strong>{{ appt.family_member.name }}</strong> ({{ appt.family_member.age }}y, {{ appt.family_member.gender }})
+                <br><small style="color:var(--text-muted);">Doctor: {{ appt.doctor.name }}</small>
+                {% if appt.reason_for_visit %}<br><small style="color:var(--text-muted);">Reason: {{ appt.reason_for_visit }}</small>{% endif %}
+                {% if appt.priority_reason %}<br><small style="color:var(--danger-text);">Priority reason: {{ appt.priority_reason }}</small>{% endif %}
+              </p>
+              {% if item.report_links %}
+                <div class="row" style="margin-top:4px;">
+                  {% for rep in item.report_links %}
+                    <a class="btn btn-sm btn-dark" href="{{ rep.url }}">{{ rep.title }}</a>
+                  {% endfor %}
+                </div>
+              {% endif %}
+
+              {% if appt.status == "cancelled" or appt.status == "no_show" %}
+                {% if item.payment %}
+                  <div class="row" style="margin-top:6px; align-items:center;">
+                    <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt (₹{{ item.payment.amount }})</a>
+                    {% if not item.payment.refunded_at %}
+                      <form method="post" action="{% url 'clinics:mark_refunded' item.payment.pk %}" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;" onsubmit="return confirm('Mark ₹{{ item.payment.amount }} for Token #{{ appt.token_number }} as refunded?');">
+                        {% csrf_token %}
+                        <select name="refund_mode" style="width:auto; padding:6px 8px; font-size:0.85rem;">
+                          <option value="cash">Cash</option>
+                          <option value="upi">UPI</option>
+                        </select>
+                        <input type="text" name="refund_reference" placeholder="UPI ref (optional)" style="width:140px; padding:6px 8px; font-size:0.85rem;">
+                        <button type="submit" class="btn btn-sm btn-danger">Mark Refunded</button>
+                      </form>
+                    {% else %}
+                      <small style="color:var(--text-muted);">Refunded ₹{{ item.payment.refunded_amount }} ({{ item.payment.get_refund_mode_display }}){% if item.payment.refund_reference %} &bull; Ref: {{ item.payment.refund_reference }}{% endif %}</small>
+                    {% endif %}
+                  </div>
+                {% endif %}
+              {% else %}
+                <div class="row" style="margin-top:6px;">
+                  <a class="btn btn-sm btn-dark" href="{% url 'clinics:upload_report' appt.pk %}">Upload Report</a>
+                  {% if item.payment %}
+                    <a class="btn btn-sm btn-dark" href="{% url 'clinics:receipt' item.payment.pk %}">Receipt (₹{{ item.payment.amount }})</a>
+                  {% else %}
+                    <a class="btn btn-sm btn-dark" href="{% url 'clinics:record_payment' appt.pk %}">Pay / Receipt</a>
+                  {% endif %}
+                  {% if item.report_wa %}
+                    <a class="btn btn-sm" style="background:#16a34a; color:#ffffff !important; display:inline-flex; align-items:center; gap:6px;" href="{{ item.report_wa }}" target="_blank" rel="noopener">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M20.52 3.48A11.86 11.86 0 0 0 12.06 0C5.5 0 .16 5.34.16 11.9c0 2.1.55 4.15 1.59 5.96L0 24l6.31-1.66a11.85 11.85 0 0 0 5.75 1.47h.01c6.56 0 11.9-5.34 11.9-11.9 0-3.18-1.24-6.17-3.45-8.43ZM12.07 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.74.98 1-3.65-.24-.37a9.85 9.85 0 0 1-1.51-5.27c0-5.45 4.44-9.89 9.9-9.89 2.64 0 5.13 1.03 7 2.9a9.83 9.83 0 0 1 2.89 7c0 5.45-4.44 9.89-9.9 9.89Zm5.43-7.41c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.16-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.39-1.47-.88-.79-1.48-1.76-1.65-2.06-.17-.3-.02-.46.13-.6.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.07-.15-.67-1.61-.92-2.21-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48 0 1.46 1.07 2.88 1.21 3.08.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2.01-1.41.25-.7.25-1.29.17-1.41-.07-.12-.27-.2-.57-.35Z"/>
+                      </svg>
+                      Send Report WA
+                    </a>
+                  {% endif %}
+                </div>
+              {% endif %}
+            </div>
+            {% endwith %}
+          {% endfor %}
+        </div>
+      </details>
+    {% endif %}
   {% endif %}
 
   <script>
@@ -471,7 +587,6 @@
       updateRefreshLabel();
     }
 
-    // Cancel pending auto-refresh as soon as user clicks any link or button
     document.addEventListener("pointerdown", (e) => {
       if (e.target.closest("a, button")) {
         stopRefresh();
