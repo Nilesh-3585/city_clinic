@@ -3,48 +3,78 @@
 {% block content %}
   <div class="card">
     <h2 style="margin-top:0;">Add Walk-In Patient</h2>
-    <form method="post" autocomplete="off">
+
+    {% if duplicate_matches %}
+      <div style="border-left:4px solid #f59e0b; background:rgba(245, 158, 11, 0.14); padding:12px 14px; border-radius:6px; margin-bottom:16px;">
+        <strong>Possible duplicate walk-in detected</strong>
+        <p style="margin:6px 0;">
+          An active walk-in with the same name and age was already added in the last 15 minutes:
+        </p>
+        <ul style="margin:6px 0 8px 18px;">
+          {% for dup in duplicate_matches %}
+            <li>
+              <strong>Token #{{ dup.token_number }}</strong> — {{ dup.family_member.name }} ({{ dup.family_member.age }}y)
+              with <strong>{{ dup.doctor.name }}</strong> ({{ dup.get_status_display }}, {{ dup.created_at|date:"h:i A" }})
+            </li>
+          {% endfor %}
+        </ul>
+        <small style="color:var(--text-muted);">
+          If you pressed Esc or retried the form, do not submit again — check the Reception Queue first.
+        </small>
+      </div>
+    {% endif %}
+
+    <form method="post" id="walkinForm" autocomplete="off">
       {% csrf_token %}
+      <input type="hidden" name="submission_token" value="{{ submission_token }}" />
+      {% if duplicate_matches %}
+        <input type="hidden" name="confirm_duplicate" value="1" />
+      {% endif %}
+
       <label for="doctor_id">Doctor</label>
       <select id="doctor_id" name="doctor_id" required>
         {% for doc in doctors %}
-          <option value="{{ doc.pk }}">{{ doc.name }} (₹{{ doc.consultation_fee }})</option>
+          <option value="{{ doc.pk }}" {% if form_data.doctor_id == doc.pk|stringformat:"s" %}selected{% endif %}>
+            {{ doc.name }} (₹{{ doc.consultation_fee }})
+          </option>
         {% endfor %}
       </select>
 
       <label for="name">Patient Name</label>
-      <input id="name" name="name" type="text" required />
+      <input id="name" name="name" type="text" value="{{ form_data.name|default:'' }}" required />
 
       <label for="age">Age</label>
-      <input id="age" name="age" type="number" min="0" max="120" required />
+      <input id="age" name="age" type="number" min="0" max="120" value="{{ form_data.age|default:'' }}" required />
 
       <label for="gender">Gender</label>
       <select id="gender" name="gender">
-        <option value="M">Male</option>
-        <option value="F">Female</option>
-        <option value="O">Other</option>
+        <option value="M" {% if form_data.gender == "M" %}selected{% endif %}>Male</option>
+        <option value="F" {% if form_data.gender == "F" %}selected{% endif %}>Female</option>
+        <option value="O" {% if form_data.gender == "O" %}selected{% endif %}>Other</option>
       </select>
 
       <label for="phone">Phone (optional if no smartphone)</label>
-      <input id="phone" name="phone" type="tel" placeholder="9876543210" />
+      <input id="phone" name="phone" type="tel" value="{{ form_data.phone|default:'' }}" placeholder="9876543210" />
 
       <label for="priority">Priority</label>
       <select id="priority" name="priority" onchange="toggleReason(this.value)">
-        <option value="normal">Normal</option>
-        <option value="senior">Senior Citizen</option>
-        <option value="emergency">Emergency</option>
+        <option value="normal" {% if form_data.priority == "normal" or not form_data.priority %}selected{% endif %}>Normal</option>
+        <option value="senior" {% if form_data.priority == "senior" %}selected{% endif %}>Senior Citizen</option>
+        <option value="emergency" {% if form_data.priority == "emergency" %}selected{% endif %}>Emergency</option>
       </select>
 
-      <div id="priorityReasonWrap" style="display:none;">
+      <div id="priorityReasonWrap" style="display:{% if form_data.priority and form_data.priority != 'normal' %}block{% else %}none{% endif %};">
         <label for="priority_reason">Priority Reason (Required)</label>
-        <input id="priority_reason" name="priority_reason" type="text" placeholder="e.g. Age 75+ / Chest pain" />
+        <input id="priority_reason" name="priority_reason" type="text" value="{{ form_data.priority_reason|default:'' }}" placeholder="e.g. Age 75+ / Chest pain" />
       </div>
 
       <label for="reason">Reason for Visit (optional)</label>
-      <input id="reason" name="reason" type="text" placeholder="e.g. Fever, Checkup" />
+      <input id="reason" name="reason" type="text" value="{{ form_data.reason|default:'' }}" placeholder="e.g. Fever, Checkup" />
 
       <div class="row" style="margin-top:18px;">
-        <button class="btn" type="submit">Generate Walk-In Token</button>
+        <button class="btn" id="submitWalkinBtn" type="submit">
+          {% if duplicate_matches %}Confirm &amp; Add Another Walk-In{% else %}Generate Walk-In Token{% endif %}
+        </button>
         <a class="btn btn-dark" href="{% url 'clinics:reception_queue' %}">Back to Queue</a>
       </div>
     </form>
@@ -53,5 +83,19 @@
     function toggleReason(val) {
       document.getElementById("priorityReasonWrap").style.display = (val === "normal") ? "none" : "block";
     }
+
+    const walkinForm = document.getElementById("walkinForm");
+    const submitBtn = document.getElementById("submitWalkinBtn");
+    let walkinSubmitted = false;
+
+    walkinForm.addEventListener("submit", function (e) {
+      if (walkinSubmitted) {
+        e.preventDefault();
+        return;
+      }
+      walkinSubmitted = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Adding walk-in...";
+    });
   </script>
 {% endblock %}

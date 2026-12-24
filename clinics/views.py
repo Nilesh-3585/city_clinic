@@ -663,8 +663,15 @@ def walkin_book_view(request):
     clinic = Clinic.objects.filter(is_active=True).first()
     doctors = list(Doctor.objects.filter(clinic=clinic, is_active=True)) if clinic else []
     today = timezone.localdate()
+    sessions_by_doc = {
+        str(d.pk): resolve_sessions_for_date(clinic, d, today, include_cancelled=False)
+        for d in doctors
+    }
+    used_tokens = request.session.get("used_walkin_tokens", [])
 
     if request.method == "POST":
+        submission_token = request.POST.get("submission_token", "").strip()
+        confirm_duplicate = request.POST.get("confirm_duplicate") == "1"
         doctor_id = request.POST.get("doctor_id")
         session_key = request.POST.get("session_key", "").strip()
         name = request.POST.get("name", "").strip()
@@ -676,14 +683,86 @@ def walkin_book_view(request):
         priority_reason = request.POST.get("priority_reason", "").strip()
         overlimit_reason = request.POST.get("overlimit_reason", "").strip()
 
+        form_data = {
+            "doctor_id": str(doctor_id or ""),
+            "name": name,
+            "age": age,
+            "gender": gender,
+            "phone": phone,
+            "reason": reason,
+            "priority": priority,
+            "priority_reason": priority_reason,
+        }
+
+        # Idempotency guard: ignore duplicate POSTs with the same submission token
+        if submission_token and submission_token in used_tokens:
+            messages.info(
+                request,
+                "This walk-in form was already submitted. Please check the Reception Queue before adding another.",
+            )
+            return redirect("clinics:reception_queue")
+
         doctor = get_object_or_404(Doctor, pk=doctor_id, clinic=clinic, is_active=True)
         if not name or not age.isdigit():
             messages.error(request, "Please enter a valid patient name and age.")
-            return redirect("clinics:walkin_book")
+            return render(
+                request,
+                "clinics/walkin_book.html",
+                {
+                    "clinic": clinic,
+                    "doctors": doctors,
+                    "today": today,
+                    "sessions_by_doc": sessions_by_doc,
+                    "submission_token": submission_token or uuid.uuid4().hex,
+                    "form_data": form_data,
+                },
+            )
 
         if priority in (Appointment.PRIORITY_SENIOR, Appointment.PRIORITY_EMERGENCY) and not priority_reason:
             messages.error(request, "Please record a reason for Senior Citizen or Emergency priority.")
-            return redirect("clinics:walkin_book")
+            return render(
+                request,
+                "clinics/walkin_book.html",
+                {
+                    "clinic": clinic,
+                    "doctors": doctors,
+                    "today": today,
+                    "sessions_by_doc": sessions_by_doc,
+                    "submission_token": submission_token or uuid.uuid4().hex,
+                    "form_data": form_data,
+                },
+            )
+
+        # Duplicate check across ALL doctors in the last 15 minutes
+        if not confirm_duplicate:
+            cutoff = timezone.now() - timedelta(minutes=15)
+            recent_dups = list(
+                Appointment.objects.filter(
+                    clinic=clinic,
+                    session_date=today,
+                    is_walkin=True,
+                    status__in=ACTIVE_STATUSES,
+                    created_at__gte=cutoff,
+                    family_member__name__iexact=name.title(),
+                    family_member__age=int(age),
+                )
+                .select_related("doctor", "family_member")
+                .order_by("-created_at")
+            )
+            if recent_dups:
+                return render(
+                    request,
+                    "clinics/walkin_book.html",
+                    {
+                        "clinic": clinic,
+                        "doctors": doctors,
+                        "today": today,
+                        "sessions_by_doc": sessions_by_doc,
+                        "submission_token": uuid.uuid4().hex,
+                        "form_data": form_data,
+                        "duplicate_matches": recent_dups,
+                    },
+                )
 
         all_today_sessions = resolve_sessions_for_date(clinic, doctor, today, include_cancelled=False)
         session_info = (
@@ -693,7 +772,18 @@ def walkin_book_view(request):
         )
         if not session_info:
             messages.error(request, "Doctor not available on this date.")
-            return redirect("clinics:walkin_book")
+            return render(
+                request,
+                "clinics/walkin_book.html",
+                {
+                    "clinic": clinic,
+                    "doctors": doctors,
+                    "today": today,
+                    "sessions_by_doc": sessions_by_doc,
+                    "submission_token": uuid.uuid4().hex,
+                    "form_data": form_data,
+                },
+            )
 
         digits = "".join(ch for ch in phone if ch.isdigit())
         if len(digits) >= 10:
@@ -740,6 +830,13 @@ def walkin_book_view(request):
             )
             appt.status = Appointment.STATUS_CHECKED_IN
             appt.save(update_fields=["status"])
+
+            # Mark submission_token as consumed (keep last 20 tokens in session)
+            if submission_token:
+                updated_tokens = (used_tokens + [submission_token])[-20:]
+                request.session["used_walkin_tokens"] = updated_tokens
+                request.session.modified = True
+
             _log_action(
                 request,
                 "walkin_created",
@@ -752,14 +849,17 @@ def walkin_book_view(request):
         except (ValueError, RuntimeError) as exc:
             messages.error(request, str(exc))
 
-    sessions_by_doc = {
-        str(d.pk): resolve_sessions_for_date(clinic, d, today, include_cancelled=False)
-        for d in doctors
-    }
     return render(
         request,
         "clinics/walkin_book.html",
-        {"clinic": clinic, "doctors": doctors, "today": today, "sessions_by_doc": sessions_by_doc},
+        {
+            "clinic": clinic,
+            "doctors": doctors,
+            "today": today,
+            "sessions_by_doc": sessions_by_doc,
+            "submission_token": uuid.uuid4().hex,
+            "form_data": {},
+        },
     )
 
 
